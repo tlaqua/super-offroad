@@ -16,6 +16,7 @@ const UPGRADE_ITEMS = [
 ];
 
 const PRIZE_MONEY = [4500, 2800, 1600, 900];
+const POST_FINISH_GRACE_SEC = 15.0;
 
 class SuperOffRoadGame {
   constructor() {
@@ -34,15 +35,16 @@ class SuperOffRoadGame {
     this.countdownVal = 3;
     this.countdownTimer = 0;
     this.finishOrder = [];
+    this.finishGraceTimer = null;
 
-    // Keyboard & multi-touch input state
     this.keys = {};
     this.touchInput = { left: false, right: false, gas: false, brake: false };
     this.touchEnabled = this._detectTouchDevice();
     this.nitroQueued = [false, false];
 
     this.net = new NetClient({
-      onRoster: (msg) => this.handleRoster(msg),
+      onRoster: (msg, hostChanged) => this.handleRoster(msg, hostChanged),
+      onPlayerLeft: (msg) => this.handlePlayerLeft(msg),
       onRaceStart: (msg) => this.startRace(msg.trackIndex),
       onRemoteTruck: (msg) => {
         if (msg.s >= 0 && msg.s < 4 && this.trucks[msg.s]) {
@@ -54,8 +56,13 @@ class SuperOffRoadGame {
       onDisconnect: () => {
         this.showToast("CONNECTION LOST — CONTINUING WITH AI!");
         for (let i = 0; i < 4; i++) {
-          if (this.trucks[i] && i !== this.net.mySlot) this.trucks[i].isAI = true;
+          if (this.trucks[i] && i !== this.net.mySlot) {
+            this.trucks[i].isAI = true;
+            this.trucks[i].name = TRUCK_DEFS[i].aiName;
+          }
         }
+        this._syncShopHostControls();
+        if (this.mode === "racing") this._checkRaceEnd();
       },
     });
 
@@ -70,7 +77,6 @@ class SuperOffRoadGame {
   }
 
   _detectTouchDevice() {
-    // Reliably detects iPads (including iPadOS desktop-UA Safari), iPhones, Android tablets & touch laptops
     const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
     const isIPad = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
     return coarse || isIPad || "ontouchstart" in window || navigator.maxTouchPoints > 0;
@@ -92,6 +98,13 @@ class SuperOffRoadGame {
       this.touchInput.gas = false;
       this.touchInput.brake = false;
     }
+  }
+
+  _syncShopHostControls() {
+    if (this.mode !== "shop") return;
+    const canStartNext = !this.net.connected || this.net.isHost;
+    $("btn-next-race").classList.toggle("hidden", !canStartNext);
+    $("shop-wait-msg").classList.toggle("hidden", canStartNext);
   }
 
   _readRoomFromURL() {
@@ -133,7 +146,6 @@ class SuperOffRoadGame {
       this.keys[e.code] = false;
     });
 
-    // Multi-touch iPad Slide-to-Steer pad (smoothly tracks left thumb sliding between ◀ and ▶!)
     const steerPad = $("tc-steer-pad");
     const btnLeft = $("tc-left");
     const btnRight = $("tc-right");
@@ -176,7 +188,6 @@ class SuperOffRoadGame {
       if (e.pointerId === steerPointerId) releaseSteer();
     });
 
-    // Independent multi-touch pointer buttons for GAS, REV/BRAKE & NITRO
     const bindPointerHold = (id, prop) => {
       const el = $(id);
       let activeId = null;
@@ -303,17 +314,30 @@ class SuperOffRoadGame {
     });
 
     $("btn-lobby-return").addEventListener("click", () => {
+      // Cleanly disconnect from the online room so other players aren't kept waiting!
+      this.net.disconnect();
       this.mode = "demo";
       this.audio.updateEngine(0, false, false, false);
       $("hud").classList.add("hidden");
       $("wrong-way-banner").classList.add("hidden");
       $("shop-overlay").classList.add("hidden");
+      $("lobby-room").classList.add("hidden");
+      $("lobby-setup").classList.remove("hidden");
       $("lobby-overlay").classList.remove("hidden");
       this._syncTouchVisibility();
     });
   }
 
-  handleRoster(msg) {
+  handlePlayerLeft(msg) {
+    const label = msg.name || TRUCK_DEFS[msg.slot]?.label || "PLAYER";
+    if (msg.newHostSlot === this.net.mySlot) {
+      this.showToast(`👑 ${label} LEFT — YOU ARE NOW HOST! AI TOOK OVER!`);
+    } else {
+      this.showToast(`🤖 ${label} LEFT — AI TOOK OVER THEIR TRUCK!`);
+    }
+  }
+
+  handleRoster(msg, hostChanged) {
     this.renderRoster(msg.players);
     const isHost = this.net.isHost;
     $("btn-start-race").disabled = !isHost;
@@ -325,6 +349,10 @@ class SuperOffRoadGame {
       ? `You are HOST (Slot ${this.net.mySlot + 1} ${TRUCK_DEFS[this.net.mySlot]?.label || ""})`
       : `Connected as Slot ${this.net.mySlot + 1} (${TRUCK_DEFS[this.net.mySlot]?.label || "SPECTATOR"})`;
 
+    // Immediately unlock Speed Shop "Next Race" button if previous host disconnected!
+    this._syncShopHostControls();
+
+    // Live mid-race human/AI slot handoff
     if (this.mode === "racing" || this.mode === "countdown") {
       const bySlot = new Map(msg.players.map((p) => [p.slot, p]));
       for (const t of this.trucks) {
@@ -337,6 +365,13 @@ class SuperOffRoadGame {
           t.name = TRUCK_DEFS[t.slot].aiName;
         }
       }
+
+      // If all remaining human players already finished, end the race right away!
+      if (this.mode === "racing") {
+        this._checkRaceEnd();
+      }
+    } else if (hostChanged && isHost && this.mode === "shop") {
+      this.showToast("👑 HOST LEFT — YOU CAN START THE NEXT RACE!");
     }
   }
 
@@ -385,6 +420,7 @@ class SuperOffRoadGame {
     this.pickups = [];
     this._spawnTrackPickups();
     this.finishOrder = [];
+    this.finishGraceTimer = null;
     this.raceElapsed = 0;
     this.countdownVal = 3;
     this.countdownTimer = 0.95;
@@ -436,7 +472,7 @@ class SuperOffRoadGame {
     el.textContent = msg;
     el.classList.remove("hidden");
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => el.classList.add("hidden"), 2200);
+    this._toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
   }
 
   _getLocalSlots() {
@@ -538,6 +574,8 @@ class SuperOffRoadGame {
       t.finished = true;
       if (!this.finishOrder.includes(t.slot)) this.finishOrder.push(t.slot);
       this._checkRaceEnd();
+    } else if (msg.kind === "force_end") {
+      this._endRaceNow();
     }
   }
 
@@ -587,38 +625,54 @@ class SuperOffRoadGame {
 
   _checkRaceEnd() {
     if (this.mode !== "racing") return;
-    const humansDone = this.trucks.filter((t) => !t.isAI).every((t) => t.finished);
+    const humans = this.trucks.filter((t) => !t.isAI);
+    const humansDone = humans.length > 0 && humans.every((t) => t.finished);
+
     if (humansDone || this.finishOrder.length >= 3) {
-      const remaining = this.trucks
-        .filter((t) => !this.finishOrder.includes(t.slot))
-        .sort((a, b) => b.progressScore - a.progressScore);
-      for (const r of remaining) this.finishOrder.push(r.slot);
-
-      this.finishOrder.forEach((slot, rank) => {
-        const t = this.trucks[slot];
-        t.cash += PRIZE_MONEY[rank] || 500;
-        if (t.isAI) {
-          const keys = ["tires", "shocks", "topSpeed", "accel"];
-          const k = keys[Math.floor(Math.random() * keys.length)];
-          if (t.upgrades[k] < 4) t.upgrades[k] += 1;
-          t.nitros = Math.min(8, t.nitros + 2);
-        }
-        this.profiles[slot] = {
-          name: t.name,
-          isAI: t.isAI,
-          cash: t.cash,
-          nitros: t.nitros,
-          upgrades: { ...t.upgrades },
-        };
-      });
-
-      this.mode = "shop";
-      $("wrong-way-banner").classList.add("hidden");
-      this._syncTouchVisibility();
-      this.audio.updateEngine(0, false, false, false);
-      this.audio.playFinish();
-      this._openSpeedShop();
+      this._endRaceNow();
+      return;
     }
+
+    // Start a 15-second finish countdown as soon as any human finishes so AFK players never stall the heat
+    const anyHumanFinished = humans.some((t) => t.finished);
+    if (anyHumanFinished && this.finishGraceTimer === null) {
+      this.finishGraceTimer = POST_FINISH_GRACE_SEC;
+      this.showToast(`⏱️ ${POST_FINISH_GRACE_SEC}s LEFT FOR REMAINING DRIVERS!`);
+    }
+  }
+
+  _endRaceNow() {
+    if (this.mode !== "racing") return;
+    const remaining = this.trucks
+      .filter((t) => !this.finishOrder.includes(t.slot))
+      .sort((a, b) => b.progressScore - a.progressScore);
+    for (const r of remaining) this.finishOrder.push(r.slot);
+
+    this.finishOrder.forEach((slot, rank) => {
+      const t = this.trucks[slot];
+      t.cash += PRIZE_MONEY[rank] || 500;
+      if (t.isAI) {
+        const keys = ["tires", "shocks", "topSpeed", "accel"];
+        const k = keys[Math.floor(Math.random() * keys.length)];
+        if (t.upgrades[k] < 4) t.upgrades[k] += 1;
+        t.nitros = Math.min(8, t.nitros + 2);
+      }
+      this.profiles[slot] = {
+        name: t.name,
+        isAI: t.isAI,
+        cash: t.cash,
+        nitros: t.nitros,
+        upgrades: { ...t.upgrades },
+      };
+    });
+
+    this.mode = "shop";
+    this.finishGraceTimer = null;
+    $("wrong-way-banner").classList.add("hidden");
+    this._syncTouchVisibility();
+    this.audio.updateEngine(0, false, false, false);
+    this.audio.playFinish();
+    this._openSpeedShop();
   }
 
   _openSpeedShop() {
@@ -677,10 +731,7 @@ class SuperOffRoadGame {
     };
 
     renderShopCards();
-
-    const canStartNext = !this.net.connected || this.net.isHost;
-    $("btn-next-race").classList.toggle("hidden", !canStartNext);
-    $("shop-wait-msg").classList.toggle("hidden", canStartNext);
+    this._syncShopHostControls();
   }
 
   _renderScoreboard() {
@@ -756,6 +807,17 @@ class SuperOffRoadGame {
       );
     } else if (this.mode === "racing") {
       this.raceElapsed += dt;
+
+      // Post-finish grace countdown prevents AFK drivers from holding up the race
+      if (this.finishGraceTimer !== null) {
+        this.finishGraceTimer -= dt;
+        if (this.finishGraceTimer <= 0) {
+          if (this.net.isHost) this.net.sendEvent("force_end");
+          this._endRaceNow();
+          requestAnimationFrame((t) => this.loop(t));
+          return;
+        }
+      }
 
       const callbacks = {
         onNitro: (truck) => {
