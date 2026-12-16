@@ -9,7 +9,13 @@ export class NetClient {
     this.humanSlots = new Set([0]);
     this.roster = [];
     this.lastSendTime = 0;
+    this.lastPongTime = 0;
     this.pingTimer = null;
+
+    // Immediately tell the server we left when the user closes/refreshes their browser or tab
+    this._onUnload = () => this.sendLeaveAndClose();
+    window.addEventListener("pagehide", this._onUnload);
+    window.addEventListener("beforeunload", this._onUnload);
   }
 
   get isHost() {
@@ -18,6 +24,16 @@ export class NetClient {
 
   get hasOtherHumans() {
     return this.connected && this.humanSlots.size > 1;
+  }
+
+  sendLeaveAndClose() {
+    if (!this.ws) return;
+    try {
+      if (this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: "leave" }));
+      }
+      this.ws.close(1000, "bye");
+    } catch {}
   }
 
   connect(room, name) {
@@ -41,11 +57,21 @@ export class NetClient {
 
       ws.addEventListener("open", () => {
         this.connected = true;
+        this.lastPongTime = Date.now();
+
+        // 6-second heartbeat keeps active connections alive and detects silent Wi-Fi drops
         this.pingTimer = setInterval(() => {
-          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.ws.send(JSON.stringify({ type: "ping", t: Date.now() }));
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+          if (Date.now() - this.lastPongTime > 16_000) {
+            try {
+              this.ws.close(4000, "heartbeat_timeout");
+            } catch {}
+            return;
           }
-        }, 25000);
+          try {
+            this.ws.send(JSON.stringify({ type: "ping", t: Date.now() }));
+          } catch {}
+        }, 6000);
       });
 
       ws.addEventListener("message", (evt) => {
@@ -53,6 +79,11 @@ export class NetClient {
         try {
           msg = JSON.parse(evt.data);
         } catch {
+          return;
+        }
+
+        if (msg.type === "pong") {
+          this.lastPongTime = Date.now();
           return;
         }
 
@@ -66,11 +97,19 @@ export class NetClient {
           return;
         }
 
+        if (msg.type === "player_left") {
+          if (this.handlers.onPlayerLeft) this.handlers.onPlayerLeft(msg);
+          return;
+        }
+
         if (msg.type === "roster") {
+          const prevHost = this.hostSlot;
           this.hostSlot = msg.hostSlot;
           this.roster = msg.players;
           this.humanSlots = new Set(msg.players.map((p) => p.slot));
-          if (this.handlers.onRoster) this.handlers.onRoster(msg);
+          if (this.handlers.onRoster) {
+            this.handlers.onRoster(msg, prevHost !== this.hostSlot);
+          }
           return;
         }
 
@@ -120,9 +159,7 @@ export class NetClient {
   disconnect() {
     clearInterval(this.pingTimer);
     if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {}
+      this.sendLeaveAndClose();
       this.ws = null;
     }
     this.connected = false;
@@ -131,7 +168,9 @@ export class NetClient {
 
   send(obj) {
     if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify(obj));
+    try {
+      this.ws.send(JSON.stringify(obj));
+    } catch {}
   }
 
   sendStartRace(trackIndex) {
@@ -139,11 +178,10 @@ export class NetClient {
   }
 
   sendEvent(kind, payload = {}) {
-    if (!this.hasOtherHumans) return; // Save Free Plan requests when playing solo!
+    if (!this.hasOtherHumans) return;
     this.send({ type: "ev", kind, ...payload });
   }
 
-  // Send compact 15Hz telemetry ONLY when 2+ humans share the room
   maybeSync(nowMs, trucks, pickups) {
     if (!this.hasOtherHumans) return;
     if (nowMs - this.lastSendTime < 66) return;
@@ -151,13 +189,9 @@ export class NetClient {
 
     const mine = trucks[this.mySlot];
     if (mine && this.mySlot >= 0) {
-      this.send({
-        type: "u",
-        d: packTruck(mine),
-      });
+      this.send({ type: "u", d: packTruck(mine) });
     }
 
-    // Host broadcasts AI-controlled trucks and shared track pickups
     if (this.isHost) {
       const aiData = {};
       for (const t of trucks) {
@@ -166,7 +200,11 @@ export class NetClient {
       this.send({
         type: "h",
         ai: aiData,
-        pk: pickups.map((p) => (p.active ? [Math.round(p.x * 10) / 10, Math.round(p.z * 10) / 10, p.kind === "nitro" ? 1 : 0] : null)),
+        pk: pickups.map((p) =>
+          p.active
+            ? [Math.round(p.x * 10) / 10, Math.round(p.z * 10) / 10, p.kind === "nitro" ? 1 : 0]
+            : null
+        ),
       });
     }
   }
@@ -196,7 +234,6 @@ function packTruck(t) {
 
 export function applyPackedTruck(truck, arr) {
   if (!arr || arr.length < 13) return;
-  // Smooth interpolation toward authoritative remote state
   truck.x += (arr[0] - truck.x) * 0.45;
   truck.y += (arr[1] - truck.y) * 0.45;
   truck.z += (arr[2] - truck.z) * 0.45;
