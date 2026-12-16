@@ -11,6 +11,12 @@ import {
 const GRAVITY = 38.0;
 export const TRUCK_RADIUS = 1.55;
 
+function normalizeAngle(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 export function createTruckState(slot, track, prevProfile = null) {
   const grid = getStartGrid(track)[slot];
   const def = TRUCK_DEFS[slot];
@@ -45,13 +51,16 @@ export function createTruckState(slot, track, prevProfile = null) {
     cash: prevProfile ? prevProfile.cash : 0,
     upgrades,
 
-    // Lap & checkpoint tracking
+    // Lap, checkpoint & lost-driver tracking
     lap: 1,
     nextCheckpoint: 1,
     checkpointsPassed: 0,
     finished: false,
     finishTime: 0,
     progressScore: 0,
+    wrongWay: false,
+    wrongWayTimer: 0,
+    guideAngle: grid.angle,
 
     // AI helper state
     stuckTimer: 0,
@@ -76,6 +85,9 @@ export function triggerNitro(truck) {
 }
 
 export function stepTruckPhysics(truck, input, track, dt, callbacks = {}) {
+  const prevX = truck.x;
+  const prevZ = truck.z;
+
   const upg = truck.upgrades;
   const maxSpeedBase = 28.5 + upg.topSpeed * 2.1;
   const accelBase = 34.0 + upg.accel * 3.8;
@@ -161,11 +173,9 @@ export function stepTruckPhysics(truck, input, track, dt, callbacks = {}) {
       fwdSpeed += 46.0 * dt;
     }
 
-    // Apply rolling drag and lateral dirt drift friction
     fwdSpeed *= Math.max(0, 1 - drag * dt);
     latSpeed *= Math.max(0, 1 - grip * dt);
 
-    // Clamp speeds
     if (fwdSpeed > speedCap) {
       fwdSpeed += (speedCap - fwdSpeed) * Math.min(1, dt * 6);
     }
@@ -174,7 +184,6 @@ export function stepTruckPhysics(truck, input, track, dt, callbacks = {}) {
     truck.vx = nfx * fwdSpeed + nrx * latSpeed;
     truck.vz = nfz * fwdSpeed + nrz * latSpeed;
   } else if (boosting) {
-    // Mid-air nitro still pushes forward!
     truck.vx += nfx * 20.0 * dt;
     truck.vz += nfz * 20.0 * dt;
   }
@@ -208,7 +217,7 @@ export function stepTruckPhysics(truck, input, track, dt, callbacks = {}) {
     hitWall = true;
   }
 
-  // Infield hay-bale / concrete island barriers
+  // Infield tire-wall island barriers
   for (const b of track.barriers) {
     const dx = truck.x - b.x;
     const dz = truck.z - b.z;
@@ -238,7 +247,6 @@ export function stepTruckPhysics(truck, input, track, dt, callbacks = {}) {
   const slopeVy = truck.vx * slope.sx + truck.vz * slope.sz;
 
   if (truck.grounded) {
-    // Launch into the air when cresting a ramp at speed!
     if (truck.vy > 4.2 && slopeVy < truck.vy - 2.6) {
       truck.grounded = false;
       truck.y += truck.vy * dt;
@@ -257,7 +265,6 @@ export function stepTruckPhysics(truck, input, track, dt, callbacks = {}) {
       truck.grounded = true;
       truck.suspBounce = Math.min(0.45, impact * 0.028);
 
-      // Shocks upgrade minimizes landing slowdown!
       const speedRetain = Math.min(0.98, 0.84 + shockBonus * 0.35);
       if (impact > 7) {
         truck.vx *= speedRetain;
@@ -278,34 +285,92 @@ export function stepTruckPhysics(truck, input, track, dt, callbacks = {}) {
   truck.suspBounce *= Math.max(0, 1 - dt * 10);
   truck.wheelSpin += fwdSpeed * dt * 1.5;
 
-  // Checkpoint & Lap Progression
-  updateCheckpoints(truck, track, callbacks);
+  // Checkpoint, Jump-Safe Finish Line & Wrong-Way Guidance
+  updateCheckpointsAndGuidance(truck, track, prevX, prevZ, dt, callbacks);
 }
 
-function updateCheckpoints(truck, track, callbacks) {
-  if (truck.finished) return;
+function advanceLap(truck, track, callbacks) {
+  truck.lap += 1;
+  if (truck.lap > track.laps) {
+    truck.lap = track.laps;
+    truck.finished = true;
+    truck.wrongWay = false;
+    if (callbacks.onFinish) callbacks.onFinish(truck);
+  } else if (callbacks.onLap) {
+    callbacks.onLap(truck);
+  }
+}
+
+function updateCheckpointsAndGuidance(truck, track, prevX, prevZ, dt, callbacks) {
+  if (truck.finished) {
+    truck.wrongWay = false;
+    return;
+  }
+
   const wps = track.waypoints;
+  const n = wps.length;
   const target = wps[truck.nextCheckpoint];
   const d = Math.hypot(truck.x - target.x, truck.z - target.z);
 
-  if (d < target.w * 1.48) {
-    truck.checkpointsPassed += 1;
-    if (truck.nextCheckpoint === 0) {
-      truck.lap += 1;
-      if (truck.lap > track.laps) {
-        truck.lap = track.laps;
-        truck.finished = true;
-        if (callbacks.onFinish) callbacks.onFinish(truck);
-      } else if (callbacks.onLap) {
-        callbacks.onLap(truck);
-      }
+  if (truck.nextCheckpoint === 0) {
+    // Jump-proof Finish Line detection: checks BOTH generous radius AND horizontal plane crossing!
+    const wp0 = wps[0];
+    const wp1 = wps[1];
+    const fdx = wp1.x - wp0.x;
+    const fdz = wp1.z - wp0.z;
+    const flen = Math.hypot(fdx, fdz) || 1;
+    const fx = fdx / flen;
+    const fz = fdz / flen;
+
+    const prevDot = (prevX - wp0.x) * fx + (prevZ - wp0.z) * fz;
+    const currDot = (truck.x - wp0.x) * fx + (truck.z - wp0.z) * fz;
+    const latDist = Math.abs((truck.x - wp0.x) * -fz + (truck.z - wp0.z) * fx);
+
+    const crossedFinishPlane =
+      prevDot <= 2.2 && currDot >= -1.5 && currDot > prevDot && latDist < wp0.w * 2.0;
+
+    if (crossedFinishPlane || d < wp0.w * 1.8) {
+      truck.checkpointsPassed += 1;
+      truck.nextCheckpoint = 1;
+      advanceLap(truck, track, callbacks);
     }
-    truck.nextCheckpoint = (truck.nextCheckpoint + 1) % wps.length;
+  } else {
+    // Standard intermediate checkpoint + 1-step apex lookahead so wide jumps never invalidate a lap
+    const nextIdx = (truck.nextCheckpoint + 1) % n;
+    const nextWp = wps[nextIdx];
+    const dNext = Math.hypot(truck.x - nextWp.x, truck.z - nextWp.z);
+
+    if (d < target.w * 1.68) {
+      truck.checkpointsPassed += 1;
+      truck.nextCheckpoint = nextIdx;
+    } else if (nextIdx !== 0 && dNext < nextWp.w * 1.32) {
+      // Driver clipped/jumped past one mid-track waypoint cleanly into the following one
+      truck.checkpointsPassed += 2;
+      truck.nextCheckpoint = (nextIdx + 1) % n;
+    }
   }
 
-  // Continuous progress score for live 1st/2nd/3rd/4th standings
-  const nextWp = wps[truck.nextCheckpoint];
-  const distToNext = Math.hypot(truck.x - nextWp.x, truck.z - nextWp.z);
+  // Update guide arrow heading toward active next checkpoint
+  const activeWp = wps[truck.nextCheckpoint];
+  const toX = activeWp.x - truck.x;
+  const toZ = activeWp.z - truck.z;
+  const distToNext = Math.hypot(toX, toZ) || 0.001;
+  const toAngle = Math.atan2(toX, toZ);
+  truck.guideAngle = toAngle;
+
+  // Detect driving the wrong way (facing > ~105° away or moving steadily away from next waypoint)
+  const speed = Math.hypot(truck.vx, truck.vz);
+  const angleErr = Math.abs(normalizeAngle(toAngle - truck.angle));
+  const velToward = (truck.vx * toX + truck.vz * toZ) / distToNext;
+
+  if ((angleErr > 1.82 && speed > 2.2) || velToward < -3.2) {
+    truck.wrongWayTimer += dt;
+  } else {
+    truck.wrongWayTimer = Math.max(0, truck.wrongWayTimer - dt * 2.8);
+  }
+  truck.wrongWay = truck.wrongWayTimer > 0.5;
+
+  // Live standings progress score
   truck.progressScore = truck.finished
     ? 100000 - truck.finishTime
     : truck.checkpointsPassed * 200 - distToNext;
@@ -317,7 +382,7 @@ export function resolveTruckCollisions(trucks, onBump) {
     for (let j = i + 1; j < trucks.length; j++) {
       const a = trucks[i];
       const b = trucks[j];
-      if (Math.abs(a.y - b.y) > 2.2) continue; // Jumping over another truck!
+      if (Math.abs(a.y - b.y) > 2.2) continue;
 
       const dx = b.x - a.x;
       const dz = b.z - a.z;
@@ -341,7 +406,12 @@ export function resolveTruckCollisions(trucks, onBump) {
           b.vx += impulse * nx;
           b.vz += impulse * nz;
           if (onBump && Math.abs(relVel) > 4.5) {
-            onBump((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 + 0.8, (a.z + b.z) * 0.5, Math.abs(relVel));
+            onBump(
+              (a.x + b.x) * 0.5,
+              (a.y + b.y) * 0.5 + 0.8,
+              (a.z + b.z) * 0.5,
+              Math.abs(relVel)
+            );
           }
         }
       }
