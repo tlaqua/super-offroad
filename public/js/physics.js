@@ -36,6 +36,7 @@ export function createTruckState(slot, track, prevProfile = null) {
     vy: 0,
     vz: 0,
     angle: grid.angle,
+    angVel: 0,
     steerVisual: 0,
     wheelSpin: 0,
     pitch: 0,
@@ -80,7 +81,55 @@ export function triggerNitro(truck) {
   const fz = Math.cos(truck.angle);
   truck.vx += fx * 11.5;
   truck.vz += fz * 11.5;
-  truck.pitch = -0.22; // Nose lifts on blast
+  truck.pitch = -0.22;
+  return true;
+}
+
+/**
+ * Fluid wall-glance physics: redirects impact momentum along the wall in your
+ * turning/glance direction and adds a smooth rotational kick instead of
+ * dead-stopping or cranking the truck backward.
+ */
+function applyWallDeflection(truck, nx, nz, steerInput) {
+  const vn = truck.vx * nx + truck.vz * nz;
+  if (vn >= 0) return false;
+
+  const impact = -vn;
+  // Two tangents along the wall: CCW (leftward along arena perimeter) vs CW
+  const tCcwX = -nz;
+  const tCcwZ = nx;
+
+  const fx = Math.sin(truck.angle);
+  const fz = Math.cos(truck.angle);
+  const noseDot = fx * tCcwX + fz * tCcwZ;
+  const velDot = truck.vx * tCcwX + truck.vz * tCcwZ;
+
+  // Combine current nose heading, slide velocity, and active steering input
+  const glanceScore = noseDot + (velDot / 20.0) * 0.5 + steerInput * 0.65;
+  const tx = glanceScore >= 0 ? tCcwX : -tCcwX;
+  const tz = glanceScore >= 0 ? tCcwZ : -tCcwZ;
+
+  const vt = truck.vx * tx + truck.vz * tz;
+  const rebound = truck.grounded ? 0.24 : 0.28;
+  const glideTransfer = truck.grounded ? 0.28 : 0.38;
+
+  const newVn = impact * rebound;
+  const newVt = vt * 0.9 + impact * glideTransfer;
+
+  truck.vx = nx * newVn + tx * newVt;
+  truck.vz = nz * newVn + tz * newVt;
+
+  // Fluid angular kick into the corner / glance direction
+  const wallAngle = Math.atan2(tx, tz);
+  const diff = normalizeAngle(wallAngle - truck.angle);
+  const impactScale = Math.min(1.0, impact / 15.0);
+
+  if (impact > 2.5) {
+    truck.angle += diff * (truck.grounded ? 0.1 : 0.14) * impactScale;
+    const kick = diff * impactScale * (truck.grounded ? 2.8 : 4.4);
+    truck.angVel = Math.max(-4.8, Math.min(4.8, truck.angVel + kick));
+  }
+
   return true;
 }
 
@@ -116,14 +165,17 @@ export function stepTruckPhysics(truck, input, track, dt, callbacks = {}) {
   let fwdSpeed = truck.vx * fx + truck.vz * fz;
   let latSpeed = truck.vx * rx + truck.vz * rz;
 
-  // Steering (responsive arcade wheel feel; slightly lighter in mid-air)
+  // Steering: NEVER invert steering in mid-air or on a wall bounce!
   const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
   truck.steerVisual += (steerInput * 0.55 - truck.steerVisual) * Math.min(1, dt * 14);
 
-  const speedFactor = Math.min(1, Math.abs(fwdSpeed) / 7.0 + 0.32);
-  const turnRate = (truck.grounded ? 3.35 : 1.0) * (1 + tireBonus * 0.25);
-  const reverseSign = fwdSpeed < -1.5 ? -1 : 1;
-  truck.angle += steerInput * turnRate * speedFactor * reverseSign * dt;
+  const speedFactor = truck.grounded ? Math.min(1, Math.abs(fwdSpeed) / 7.0 + 0.32) : 1.0;
+  const turnRate = (truck.grounded ? 3.35 : 1.85) * (1 + tireBonus * 0.25);
+  const intentionallyReversing = truck.grounded && input.brake && !input.gas && fwdSpeed < -1.5;
+  const reverseSign = intentionallyReversing ? -1 : 1;
+
+  truck.angle += (steerInput * turnRate * speedFactor * reverseSign + truck.angVel) * dt;
+  truck.angVel *= Math.max(0, 1 - (truck.grounded ? 7.8 : 5.2) * dt);
 
   // Recompute basis after turn
   const nfx = Math.sin(truck.angle);
@@ -192,32 +244,28 @@ export function stepTruckPhysics(truck, input, track, dt, callbacks = {}) {
   truck.x += truck.vx * dt;
   truck.z += truck.vz * dt;
 
-  // Stadium outer wall collisions
+  // Stadium outer wall collisions with fluid glance & turn kick
   const boundX = ARENA_HALF_X - TRUCK_RADIUS;
   const boundZ = ARENA_HALF_Z - TRUCK_RADIUS;
   let hitWall = false;
 
   if (truck.x > boundX) {
     truck.x = boundX;
-    truck.vx = -Math.abs(truck.vx) * 0.45;
-    hitWall = true;
+    if (applyWallDeflection(truck, -1, 0, steerInput)) hitWall = true;
   } else if (truck.x < -boundX) {
     truck.x = -boundX;
-    truck.vx = Math.abs(truck.vx) * 0.45;
-    hitWall = true;
+    if (applyWallDeflection(truck, 1, 0, steerInput)) hitWall = true;
   }
 
   if (truck.z > boundZ) {
     truck.z = boundZ;
-    truck.vz = -Math.abs(truck.vz) * 0.45;
-    hitWall = true;
+    if (applyWallDeflection(truck, 0, -1, steerInput)) hitWall = true;
   } else if (truck.z < -boundZ) {
     truck.z = -boundZ;
-    truck.vz = Math.abs(truck.vz) * 0.45;
-    hitWall = true;
+    if (applyWallDeflection(truck, 0, 1, steerInput)) hitWall = true;
   }
 
-  // Infield tire-wall island barriers
+  // Infield tire-wall island barriers with fluid glance
   for (const b of track.barriers) {
     const dx = truck.x - b.x;
     const dz = truck.z - b.z;
@@ -228,12 +276,7 @@ export function stepTruckPhysics(truck, input, track, dt, callbacks = {}) {
       const nz = dz / dist;
       truck.x = b.x + nx * minD;
       truck.z = b.z + nz * minD;
-      const vn = truck.vx * nx + truck.vz * nz;
-      if (vn < 0) {
-        truck.vx -= 1.45 * vn * nx;
-        truck.vz -= 1.45 * vn * nz;
-        hitWall = true;
-      }
+      if (applyWallDeflection(truck, nx, nz, steerInput)) hitWall = true;
     }
   }
 
@@ -313,7 +356,6 @@ function updateCheckpointsAndGuidance(truck, track, prevX, prevZ, dt, callbacks)
   const d = Math.hypot(truck.x - target.x, truck.z - target.z);
 
   if (truck.nextCheckpoint === 0) {
-    // Jump-proof Finish Line detection: checks BOTH generous radius AND horizontal plane crossing!
     const wp0 = wps[0];
     const wp1 = wps[1];
     const fdx = wp1.x - wp0.x;
@@ -335,7 +377,6 @@ function updateCheckpointsAndGuidance(truck, track, prevX, prevZ, dt, callbacks)
       advanceLap(truck, track, callbacks);
     }
   } else {
-    // Standard intermediate checkpoint + 1-step apex lookahead so wide jumps never invalidate a lap
     const nextIdx = (truck.nextCheckpoint + 1) % n;
     const nextWp = wps[nextIdx];
     const dNext = Math.hypot(truck.x - nextWp.x, truck.z - nextWp.z);
@@ -344,13 +385,11 @@ function updateCheckpointsAndGuidance(truck, track, prevX, prevZ, dt, callbacks)
       truck.checkpointsPassed += 1;
       truck.nextCheckpoint = nextIdx;
     } else if (nextIdx !== 0 && dNext < nextWp.w * 1.32) {
-      // Driver clipped/jumped past one mid-track waypoint cleanly into the following one
       truck.checkpointsPassed += 2;
       truck.nextCheckpoint = (nextIdx + 1) % n;
     }
   }
 
-  // Update guide arrow heading toward active next checkpoint
   const activeWp = wps[truck.nextCheckpoint];
   const toX = activeWp.x - truck.x;
   const toZ = activeWp.z - truck.z;
@@ -358,7 +397,6 @@ function updateCheckpointsAndGuidance(truck, track, prevX, prevZ, dt, callbacks)
   const toAngle = Math.atan2(toX, toZ);
   truck.guideAngle = toAngle;
 
-  // Detect driving the wrong way (facing > ~105° away or moving steadily away from next waypoint)
   const speed = Math.hypot(truck.vx, truck.vz);
   const angleErr = Math.abs(normalizeAngle(toAngle - truck.angle));
   const velToward = (truck.vx * toX + truck.vz * toZ) / distToNext;
@@ -370,7 +408,6 @@ function updateCheckpointsAndGuidance(truck, track, prevX, prevZ, dt, callbacks)
   }
   truck.wrongWay = truck.wrongWayTimer > 0.5;
 
-  // Live standings progress score
   truck.progressScore = truck.finished
     ? 100000 - truck.finishTime
     : truck.checkpointsPassed * 200 - distToNext;
