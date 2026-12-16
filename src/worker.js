@@ -1,15 +1,18 @@
 import { DurableObject } from "cloudflare:workers";
 
+const STALE_TIMEOUT_MS = 18_000;
+const WATCHDOG_INTERVAL_MS = 10_000;
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // WebSocket upgrade route into a named RaceRoom Durable Object
     if (url.pathname === "/api/ws") {
-      const roomCode = (url.searchParams.get("room") || "ARENA-1")
-        .toUpperCase()
-        .replace(/[^A-Z0-9_-]/g, "")
-        .slice(0, 16) || "ARENA-1";
+      const roomCode =
+        (url.searchParams.get("room") || "ARENA-1")
+          .toUpperCase()
+          .replace(/[^A-Z0-9_-]/g, "")
+          .slice(0, 16) || "ARENA-1";
 
       const id = env.RACE_ROOM.idFromName(roomCode);
       const stub = env.RACE_ROOM.get(id);
@@ -20,7 +23,6 @@ export default {
       return Response.json({ ok: true, game: "Super Off Road 3D" });
     }
 
-    // Serve static files from ./public
     return env.ASSETS.fetch(request);
   },
 };
@@ -35,6 +37,31 @@ export class RaceRoom extends DurableObject {
     };
   }
 
+  getActiveSockets(excludeWs = null) {
+    const result = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === excludeWs) continue;
+      let att = null;
+      try {
+        att = ws.deserializeAttachment();
+      } catch {
+        continue;
+      }
+      if (!att || att.closed) continue;
+      result.push({ ws, att });
+    }
+    return result;
+  }
+
+  async ensureWatchdog() {
+    if (this.getActiveSockets().length > 0) {
+      const existing = await this.ctx.storage.getAlarm();
+      if (!existing) {
+        await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_INTERVAL_MS);
+      }
+    }
+  }
+
   async fetch(request) {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected WebSocket upgrade", { status: 426 });
@@ -45,14 +72,12 @@ export class RaceRoom extends DurableObject {
     const rawName = (url.searchParams.get("name") || "DRIVER").trim().slice(0, 14);
     const name = rawName || "DRIVER";
 
-    const sockets = this.ctx.getWebSockets();
+    const active = this.getActiveSockets();
     const usedSlots = new Set();
-    for (const ws of sockets) {
-      const att = ws.deserializeAttachment();
-      if (att && att.slot >= 0 && att.slot < 4) usedSlots.add(att.slot);
+    for (const { att } of active) {
+      if (att.slot >= 0 && att.slot < 4) usedSlots.add(att.slot);
     }
 
-    // Assign lowest open truck slot 0..3, or -1 (spectator) if full
     let slot = -1;
     for (let i = 0; i < 4; i++) {
       if (!usedSlots.has(i)) {
@@ -64,7 +89,6 @@ export class RaceRoom extends DurableObject {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
-    // WebSocket Hibernation API keeps Free Plan compute usage minimal
     this.ctx.acceptWebSocket(server);
     const playerId = crypto.randomUUID().slice(0, 8);
 
@@ -74,9 +98,10 @@ export class RaceRoom extends DurableObject {
       slot,
       room,
       ready: false,
+      closed: false,
+      lastSeen: Date.now(),
     });
 
-    // Send initial welcome packet to joining client
     server.send(
       JSON.stringify({
         type: "welcome",
@@ -88,38 +113,40 @@ export class RaceRoom extends DurableObject {
     );
 
     this.broadcastRoster();
+    await this.ensureWatchdog();
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  getHostSlot(sockets) {
+  getHostSlot(activeList) {
     let host = 99;
-    for (const ws of sockets) {
-      const att = ws.deserializeAttachment();
-      if (att && att.slot >= 0 && att.slot < host) host = att.slot;
+    for (const { att } of activeList) {
+      if (att.slot >= 0 && att.slot < host) host = att.slot;
     }
     return host === 99 ? -1 : host;
   }
 
-  broadcastRoster() {
-    const sockets = this.ctx.getWebSockets();
-    const hostSlot = this.getHostSlot(sockets);
-    const players = [];
+  broadcastRoster(excludeWs = null, leftInfo = null) {
+    const active = this.getActiveSockets(excludeWs);
 
-    for (const ws of sockets) {
-      const att = ws.deserializeAttachment();
-      if (att && att.slot >= 0) {
-        players.push({
-          id: att.id,
-          slot: att.slot,
-          name: att.name,
-          ready: !!att.ready,
-        });
-      }
+    if (active.length === 0) {
+      this.roomMeta.phase = "lobby";
+      this.roomMeta.trackIndex = 0;
+      return;
     }
-    players.sort((a, b) => a.slot - b.slot);
 
-    const payload = JSON.stringify({
+    const hostSlot = this.getHostSlot(active);
+    const players = active
+      .filter(({ att }) => att.slot >= 0)
+      .map(({ att }) => ({
+        id: att.id,
+        slot: att.slot,
+        name: att.name,
+        ready: !!att.ready,
+      }))
+      .sort((a, b) => a.slot - b.slot);
+
+    const rosterPayload = JSON.stringify({
       type: "roster",
       hostSlot,
       players,
@@ -127,24 +154,84 @@ export class RaceRoom extends DurableObject {
       meta: this.roomMeta,
     });
 
-    for (const ws of sockets) {
+    const leftPayload = leftInfo
+      ? JSON.stringify({
+          type: "player_left",
+          slot: leftInfo.slot,
+          name: leftInfo.name,
+          newHostSlot: hostSlot,
+        })
+      : null;
+
+    const deadSockets = [];
+    for (const { ws } of active) {
       try {
-        ws.send(payload);
+        if (leftPayload) ws.send(leftPayload);
+        ws.send(rosterPayload);
       } catch {
-        // Ignore broken sockets; webSocketClose cleans them up
+        deadSockets.push(ws);
       }
+    }
+
+    // If any send failed, immediately evict those dead sockets too
+    for (const dead of deadSockets) {
+      this.evictSocket(dead);
     }
   }
 
   relay(sender, rawMessage) {
-    const sockets = this.ctx.getWebSockets();
-    for (const ws of sockets) {
-      if (ws === sender) continue;
+    const active = this.getActiveSockets(sender);
+    const deadSockets = [];
+    for (const { ws } of active) {
       try {
         ws.send(rawMessage);
       } catch {
-        // Ignore closed socket
+        deadSockets.push(ws);
       }
+    }
+    for (const dead of deadSockets) {
+      this.evictSocket(dead);
+    }
+  }
+
+  evictSocket(ws) {
+    let att = null;
+    try {
+      att = ws.deserializeAttachment();
+    } catch {}
+
+    // Prevent double-broadcast if already marked closed
+    if (att?.closed) return;
+
+    const leftInfo = att && att.slot >= 0 ? { slot: att.slot, name: att.name } : null;
+    if (att) {
+      att.closed = true;
+      try {
+        ws.serializeAttachment(att);
+      } catch {}
+    }
+
+    try {
+      ws.close(1000, "closed");
+    } catch {}
+
+    this.broadcastRoster(ws, leftInfo);
+  }
+
+  // Watchdog alarm sweeps half-open / crashed / sleeping-iPad sockets
+  async alarm() {
+    const now = Date.now();
+    const active = this.getActiveSockets();
+
+    for (const { ws, att } of active) {
+      if (now - (att.lastSeen || 0) > STALE_TIMEOUT_MS) {
+        this.evictSocket(ws);
+      }
+    }
+
+    // Keep watchdog running ONLY while active players remain (zero idle Free Plan usage!)
+    if (this.getActiveSockets().length > 0) {
+      await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_INTERVAL_MS);
     }
   }
 
@@ -157,17 +244,39 @@ export class RaceRoom extends DurableObject {
       return;
     }
 
-    const att = ws.deserializeAttachment();
-    if (!att) return;
+    let att;
+    try {
+      att = ws.deserializeAttachment();
+    } catch {
+      return;
+    }
+    if (!att || att.closed) return;
 
-    const sockets = this.ctx.getWebSockets();
-    const hostSlot = this.getHostSlot(sockets);
+    // Refresh liveness timestamp on every incoming message
+    att.lastSeen = Date.now();
+    try {
+      ws.serializeAttachment(att);
+    } catch {}
+
+    // Explicit graceful leave sent when browser/tab closes
+    if (data.type === "leave") {
+      this.evictSocket(ws);
+      return;
+    }
+
+    if (data.type === "ping") {
+      try {
+        ws.send(JSON.stringify({ type: "pong", t: data.t }));
+      } catch {
+        this.evictSocket(ws);
+      }
+      return;
+    }
+
+    const active = this.getActiveSockets();
+    const hostSlot = this.getHostSlot(active);
 
     switch (data.type) {
-      case "ping":
-        ws.send(JSON.stringify({ type: "pong", t: data.t }));
-        return;
-
       case "ready":
         att.ready = !!data.ready;
         ws.serializeAttachment(att);
@@ -179,20 +288,21 @@ export class RaceRoom extends DurableObject {
           this.roomMeta.phase = "racing";
           this.roomMeta.trackIndex = Number(data.trackIndex) || 0;
           this.roomMeta.raceSeed = Math.floor(Math.random() * 999999);
-          for (const s of sockets) {
-            const a = s.deserializeAttachment();
-            if (a) {
-              a.ready = false;
+          for (const { ws: s, att: a } of active) {
+            a.ready = false;
+            try {
               s.serializeAttachment(a);
-            }
+            } catch {}
           }
           const msg = JSON.stringify({
             type: "race_start",
             trackIndex: this.roomMeta.trackIndex,
             seed: this.roomMeta.raceSeed,
           });
-          for (const s of sockets) {
-            try { s.send(msg); } catch {}
+          for (const { ws: s } of active) {
+            try {
+              s.send(msg);
+            } catch {}
           }
           this.broadcastRoster();
         }
@@ -205,11 +315,9 @@ export class RaceRoom extends DurableObject {
         }
         return;
 
-      // High-frequency player state, host AI/pickup state, nitro & collision events
       case "u":
       case "h":
       case "ev":
-        // Stamp authoritative slot so clients cannot spoof another player
         data.s = att.slot;
         this.relay(ws, JSON.stringify(data));
         return;
@@ -217,19 +325,10 @@ export class RaceRoom extends DurableObject {
   }
 
   async webSocketClose(ws) {
-    try {
-      ws.close();
-    } catch {}
-    const remaining = this.ctx.getWebSockets().filter((s) => s !== ws);
-    if (remaining.length === 0) {
-      this.roomMeta.phase = "lobby";
-      this.roomMeta.trackIndex = 0;
-    } else {
-      this.broadcastRoster();
-    }
+    this.evictSocket(ws);
   }
 
   async webSocketError(ws) {
-    await this.webSocketClose(ws);
+    this.evictSocket(ws);
   }
 }
