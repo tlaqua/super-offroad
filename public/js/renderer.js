@@ -39,7 +39,6 @@ export class StadiumRenderer {
     this.shake = 0;
     this.demoAngle = 0;
 
-    // Shared procedural textures (generated once, zero external assets)
     this.textures = this._createProceduralTextures();
 
     this.trackGroup = new THREE.Group();
@@ -53,11 +52,13 @@ export class StadiumRenderer {
     this.skidCursor = 0;
     this.crowdMesh = null;
     this.crowdBase = [];
+    this.waypointBeacon = null;
 
     this._setupEnvironment();
     this._setupLights();
     this._setupStadiumShell();
     this._setupTrucks();
+    this._setupWaypointBeacon();
     this._setupParticlePool();
     this._setupSkidPool();
 
@@ -80,7 +81,7 @@ export class StadiumRenderer {
   }
 
   /* ==========================================================================
-     PROCEDURAL TEXTURES (Dirt Albedo/Bump, Soft Smoke, Shadow, Sponsors, Sky)
+     PROCEDURAL TEXTURES (Dirt, Smoke, Sponsors, Track Direction Chevrons, etc.)
      ========================================================================== */
   _createProceduralTextures() {
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
@@ -102,7 +103,6 @@ export class StadiumRenderer {
     bctx.fillStyle = "#808080";
     bctx.fillRect(0, 0, size, size);
 
-    // Subtle raked stadium soil streaks
     for (let i = 0; i < 420; i++) {
       const y = Math.random() * size;
       const h = 1 + Math.random() * 3.5;
@@ -114,7 +114,6 @@ export class StadiumRenderer {
       bctx.fillRect(0, y, size, h);
     }
 
-    // Organic dirt clods & fine gravel pebbles (wrapped seamlessly)
     for (let i = 0; i < 6500; i++) {
       const x = Math.random() * size;
       const y = Math.random() * size;
@@ -141,7 +140,7 @@ export class StadiumRenderer {
     dirtBump.repeat.set(14, 9);
     dirtBump.anisotropy = maxAniso;
 
-    // 2. Soft radial puff texture for dust, smoke, water spray & nitro fire
+    // 2. Soft radial puff texture
     const puffC = document.createElement("canvas");
     puffC.width = 128;
     puffC.height = 128;
@@ -238,7 +237,30 @@ export class StadiumRenderer {
     chevronTex.repeat.set(2, 1);
     chevronTex.colorSpace = THREE.SRGBColorSpace;
 
-    // 7. North Wall Jumbotron Banner
+    // 7. Painted Track-Direction Chevrons (points DOWN on canvas -> +Z after rotateX(-PI/2))
+    const dirC = document.createElement("canvas");
+    dirC.width = 256;
+    dirC.height = 256;
+    const drctx = dirC.getContext("2d");
+    drctx.clearRect(0, 0, 256, 256);
+    const drawV = (yOff, alpha) => {
+      drctx.strokeStyle = `rgba(254, 240, 138, ${alpha})`;
+      drctx.lineWidth = 22;
+      drctx.lineCap = "round";
+      drctx.lineJoin = "round";
+      drctx.beginPath();
+      drctx.moveTo(46, yOff);
+      drctx.lineTo(128, yOff + 76);
+      drctx.lineTo(210, yOff);
+      drctx.stroke();
+    };
+    drawV(34, 0.45);
+    drawV(114, 0.85);
+    const dirArrowTex = new THREE.CanvasTexture(dirC);
+    dirArrowTex.colorSpace = THREE.SRGBColorSpace;
+    dirArrowTex.anisotropy = maxAniso;
+
+    // 8. North Wall Jumbotron Banner
     const jumboC = document.createElement("canvas");
     jumboC.width = 1024;
     jumboC.height = 256;
@@ -258,11 +280,11 @@ export class StadiumRenderer {
     jctx.fillText("SUPER OFF ROAD 3D", 512, 118);
     jctx.fillStyle = "#38bdf8";
     jctx.font = "800 32px system-ui, sans-serif";
-    jctx.fillText("STADIUM CHAMPIONSHIP SERIES  •  HIT NITRO ON THE JUMPS!", 512, 192);
+    jctx.fillText("STADIUM CHAMPIONSHIP SERIES  •  FOLLOW THE CHEVRONS!", 512, 192);
     const jumbotronTex = new THREE.CanvasTexture(jumboC);
     jumbotronTex.colorSpace = THREE.SRGBColorSpace;
 
-    // 8. Soft Radial Water Ripple Texture
+    // 9. Water Ripple Texture
     const watC = document.createElement("canvas");
     watC.width = 256;
     watC.height = 256;
@@ -288,31 +310,27 @@ export class StadiumRenderer {
       sponsorTex,
       checkerTex,
       chevronTex,
+      dirArrowTex,
       jumbotronTex,
       waterTex,
     };
   }
 
-  /* ==========================================================================
-     PROCEDURAL NIGHT-STADIUM IBL ENVIRONMENT MAP (Metallic Clearcoat Gleam!)
-     ========================================================================== */
   _setupEnvironment() {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(0x0c1428);
 
-    // Overhead bright stadium floodlight panels for glossy truck reflections
     const lightMat = new THREE.MeshBasicMaterial({ color: 0xfff8e7 });
     const coolMat = new THREE.MeshBasicMaterial({ color: 0x93c5fd });
     const warmBounce = new THREE.MeshBasicMaterial({ color: 0x7c4a26 });
 
-    const panels = [
+    for (const [x, y, z] of [
       [18, 16, 18],
       [-18, 16, 18],
       [18, 16, -18],
       [-18, 16, -18],
-    ];
-    for (const [x, y, z] of panels) {
+    ]) {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(14, 6), lightMat);
       m.position.set(x, y, z);
       m.lookAt(0, 0, 0);
@@ -337,7 +355,6 @@ export class StadiumRenderer {
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x5c361c, 0.65);
     this.scene.add(hemi);
 
-    // Primary stadium floodlight casting crisp soft shadows
     const mainLight = new THREE.DirectionalLight(0xfff5e4, 2.15);
     mainLight.position.set(36, 76, 44);
     mainLight.castShadow = true;
@@ -352,42 +369,22 @@ export class StadiumRenderer {
     mainLight.shadow.bias = -0.0004;
     this.scene.add(mainLight);
 
-    // Cool stadium rim light from northwest tower
     const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.85);
     rimLight.position.set(-48, 48, -36);
     this.scene.add(rimLight);
 
-    // Warm golden fill from southwest
     const fillLight = new THREE.DirectionalLight(0xfdba74, 0.45);
     fillLight.position.set(-34, 30, 42);
     this.scene.add(fillLight);
   }
 
-  /* ==========================================================================
-     MODERN NIGHT STADIUM ARCHITECTURE, JUMBOTRON, FLOODLIGHTS & CROWD
-     ========================================================================== */
   _setupStadiumShell() {
     const shell = new THREE.Group();
 
-    const concreteMat = new THREE.MeshStandardMaterial({
-      color: 0xcbd5e1,
-      roughness: 0.78,
-      metalness: 0.06,
-    });
-    const darkMetalMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.45,
-      metalness: 0.65,
-    });
-    const standMat = new THREE.MeshStandardMaterial({
-      color: 0x162033,
-      roughness: 0.88,
-    });
-    const redRailMat = new THREE.MeshStandardMaterial({
-      color: 0xdc2626,
-      roughness: 0.45,
-      metalness: 0.2,
-    });
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78, metalness: 0.06 });
+    const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.65 });
+    const standMat = new THREE.MeshStandardMaterial({ color: 0x162033, roughness: 0.88 });
+    const redRailMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45, metalness: 0.2 });
     const sponsorMat = new THREE.MeshStandardMaterial({
       map: this.textures.sponsorTex,
       roughness: 0.4,
@@ -396,7 +393,6 @@ export class StadiumRenderer {
       emissiveIntensity: 0.35,
     });
 
-    // Concrete jersey walls + inner sponsor ribbon boards
     const walls = [
       { x: 0, z: -ARENA_HALF_Z - 1.25, w: ARENA_HALF_X * 2 + 4.4, d: 2.3, face: "S" },
       { x: 0, z: ARENA_HALF_Z + 1.25, w: ARENA_HALF_X * 2 + 4.4, d: 2.3, face: "N" },
@@ -410,12 +406,10 @@ export class StadiumRenderer {
       m.castShadow = true;
       shell.add(m);
 
-      // Top red catch-rail
       const rail = new THREE.Mesh(new THREE.BoxGeometry(s.w + 0.14, 0.38, s.d + 0.14), redRailMat);
       rail.position.set(s.x, 2.85, s.z);
       shell.add(rail);
 
-      // Inner facing sponsor boards
       const boardLen = s.face === "S" || s.face === "N" ? ARENA_HALF_X * 2 - 2 : ARENA_HALF_Z * 2 - 2;
       const board = new THREE.Mesh(new THREE.PlaneGeometry(boardLen, 2.05), sponsorMat);
       if (s.face === "S") {
@@ -433,7 +427,6 @@ export class StadiumRenderer {
       shell.add(board);
     }
 
-    // Outer stadium apron floor
     const apron = new THREE.Mesh(
       new THREE.PlaneGeometry(240, 180),
       new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.95 })
@@ -442,31 +435,22 @@ export class StadiumRenderer {
     apron.position.y = -0.3;
     shell.add(apron);
 
-    // 3-Sided Tiered Grandstands (North, West, East) + Instanced Cheering Crowd
     const crowdPositions = [];
     for (let tier = 0; tier < 5; tier++) {
       const y = 3.4 + tier * 2.1;
       const offset = 5.4 + tier * 3.1;
 
-      // North Grandstand
-      const nStand = new THREE.Mesh(
-        new THREE.BoxGeometry(ARENA_HALF_X * 2 + 16, 2.2, 3.2),
-        standMat
-      );
+      const nStand = new THREE.Mesh(new THREE.BoxGeometry(ARENA_HALF_X * 2 + 16, 2.2, 3.2), standMat);
       nStand.position.set(0, y, -ARENA_HALF_Z - offset);
       shell.add(nStand);
 
       for (let sx = -52; sx <= 52; sx += 2.3) {
-        if (Math.abs(sx) % 18 < 1.8) continue; // Concrete stair aisles
+        if (Math.abs(sx) % 18 < 1.8) continue;
         crowdPositions.push([sx + (Math.random() - 0.5) * 0.6, y + 1.55, -ARENA_HALF_Z - offset + 0.5]);
       }
 
-      // West & East Side Grandstands
       for (const side of [-1, 1]) {
-        const sStand = new THREE.Mesh(
-          new THREE.BoxGeometry(3.2, 2.2, ARENA_HALF_Z * 2 + 8),
-          standMat
-        );
+        const sStand = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.2, ARENA_HALF_Z * 2 + 8), standMat);
         sStand.position.set(side * (ARENA_HALF_X + offset), y, 0);
         shell.add(sStand);
 
@@ -481,7 +465,6 @@ export class StadiumRenderer {
       }
     }
 
-    // Build single-draw-call InstancedMesh animated stadium crowd
     const crowdGeo = new THREE.CapsuleGeometry(0.42, 0.55, 4, 6);
     const crowdMat = new THREE.MeshStandardMaterial({ roughness: 0.7 });
     this.crowdMesh = new THREE.InstancedMesh(crowdGeo, crowdMat, crowdPositions.length);
@@ -507,7 +490,6 @@ export class StadiumRenderer {
     this.crowdMesh.instanceColor.needsUpdate = true;
     shell.add(this.crowdMesh);
 
-    // North Wall Illuminated Stadium Jumbotron
     const jumboGroup = new THREE.Group();
     jumboGroup.position.set(0, 19.5, -ARENA_HALF_Z - 21);
     const jFrame = new THREE.Mesh(new THREE.BoxGeometry(34, 9.2, 1.8), darkMetalMat);
@@ -525,7 +507,6 @@ export class StadiumRenderer {
     }
     shell.add(jumboGroup);
 
-    // 4 Corner Steel Floodlight Towers + Soft Volumetric Light Beams
     const bulbMat = new THREE.MeshBasicMaterial({ color: 0xfffbeb });
     const beamMat = new THREE.MeshBasicMaterial({
       color: 0xfff7ed,
@@ -535,16 +516,14 @@ export class StadiumRenderer {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const corners = [
+    for (const [cx, cz] of [
       [-ARENA_HALF_X - 5, -ARENA_HALF_Z - 5],
       [ARENA_HALF_X + 5, -ARENA_HALF_Z - 5],
       [-ARENA_HALF_X - 5, ARENA_HALF_Z + 5],
       [ARENA_HALF_X + 5, ARENA_HALF_Z + 5],
-    ];
-    for (const [cx, cz] of corners) {
+    ]) {
       const tower = new THREE.Group();
       tower.position.set(cx, 0, cz);
-
       const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.85, 31, 8), darkMetalMat);
       mast.position.y = 15.5;
       tower.add(mast);
@@ -552,11 +531,8 @@ export class StadiumRenderer {
       const head = new THREE.Group();
       head.position.y = 30.5;
       head.lookAt(-cx * 0.4, 0, -cz * 0.4);
+      head.add(new THREE.Mesh(new THREE.BoxGeometry(7.2, 3.2, 1.0), darkMetalMat));
 
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(7.2, 3.2, 1.0), darkMetalMat);
-      head.add(frame);
-
-      // Individual bright LED stadium pods
       for (let r = -1; r <= 1; r++) {
         for (let c = -2; c <= 2; c++) {
           const bulb = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.7), bulbMat);
@@ -565,7 +541,6 @@ export class StadiumRenderer {
         }
       }
 
-      // Soft volumetric light cone angling into the stadium
       const beamGeo = new THREE.ConeGeometry(16, 46, 16, 1, true);
       beamGeo.translate(0, -23, 0);
       beamGeo.rotateX(-Math.PI / 2);
@@ -581,17 +556,14 @@ export class StadiumRenderer {
   }
 
   /* ==========================================================================
-     HIGH-DETAIL 3D TRACK TERRAIN, WET MUD, CHEVRON JUMPS & TIRE BARRIERS
+     HIGH-DETAIL 3D TRACK TERRAIN + PAINTED DIRECTION CHEVRONS
      ========================================================================== */
   _disposeObject(obj) {
     obj.traverse((child) => {
       if (child.geometry) child.geometry.dispose();
       if (child.material) {
         const mats = Array.isArray(child.material) ? child.material : [child.material];
-        for (const m of mats) {
-          // Do not dispose shared cached textures
-          m.dispose();
-        }
+        for (const m of mats) m.dispose();
       }
     });
   }
@@ -604,7 +576,6 @@ export class StadiumRenderer {
     this.waterMeshes = [];
     this._clearSkids();
 
-    // High-resolution 144x96 terrain mesh for smooth ramps, berms & basins
     const w = ARENA_HALF_X * 2 + 4;
     const h = ARENA_HALF_Z * 2 + 4;
     const geo = new THREE.PlaneGeometry(w, h, 144, 96);
@@ -621,7 +592,7 @@ export class StadiumRenderer {
 
       const surface = getSurfaceType(track, x, z);
       const { ratio } = getTrackDistance(track, x, z);
-      const grain = (Math.sin(x * 1.4 + z * 1.9) * Math.cos(x * 0.7 - z * 1.1)) * 0.035;
+      const grain = Math.sin(x * 1.4 + z * 1.9) * Math.cos(x * 0.7 - z * 1.1) * 0.035;
 
       let r, g, b;
       if (surface === "mud") {
@@ -634,9 +605,7 @@ export class StadiumRenderer {
         b = 0.38;
       } else if (surface === "dirt") {
         const rampHighlight = Math.min(0.24, Math.max(0, y) * 0.1);
-        // Darker packed rubber/clay racing line groove along track center
         const groove = Math.abs(ratio - 0.32) < 0.24 ? -0.075 : 0;
-        // Soft sandy cushion near outer track edge
         const outerEdge = ratio > 0.78 ? 0.06 : 0;
         r = track.dirtColor[0] * 1.12 + grain + rampHighlight + groove + outerEdge;
         g = track.dirtColor[1] * 1.12 + grain * 0.8 + rampHighlight + groove + outerEdge * 0.8;
@@ -646,7 +615,6 @@ export class StadiumRenderer {
         g = track.dirtColor[1] * 0.82 + grain;
         b = track.dirtColor[2] * 0.78;
       } else {
-        // Mowed stadium turf / packed infield stripes
         const stripe = Math.sin(x * 0.55) > 0 ? 0.045 : -0.025;
         r = track.infieldColor[0] + stripe + grain * 0.5;
         g = track.infieldColor[1] + stripe * 1.3 + grain * 0.5;
@@ -673,7 +641,7 @@ export class StadiumRenderer {
     terrain.receiveShadow = true;
     this.trackGroup.add(terrain);
 
-    // Glossy wet mud sheen overlays inside mud pits
+    // Glossy wet mud overlays
     const wetMudMat = new THREE.MeshPhysicalMaterial({
       color: 0x3b2212,
       roughness: 0.16,
@@ -697,7 +665,7 @@ export class StadiumRenderer {
       this.trackGroup.add(mesh);
     }
 
-    // Reflective animated stadium water hazards + white shore ring
+    // Animated water hazards
     const waterMat = new THREE.MeshPhysicalMaterial({
       color: 0x0ea5e9,
       map: this.textures.waterTex,
@@ -719,7 +687,10 @@ export class StadiumRenderer {
       this.waterMeshes.push(wm);
     }
 
-    // Styled Jump Ramps: chevron side boards + bright launch pylons
+    // Painted Directional Chevrons along the racing line so track flow is unmistakable!
+    this._buildTrackDirectionChevrons(track);
+
+    // Jump ramps: chevron side boards + bright launch pylons
     const chevMat = new THREE.MeshStandardMaterial({
       map: this.textures.chevronTex,
       roughness: 0.5,
@@ -741,15 +712,16 @@ export class StadiumRenderer {
         const pz = j.z + sideZ * s;
         const py = getTerrainHeight(track, px, pz);
 
-        // Retaining side board with hazard chevrons
-        const board = new THREE.Mesh(new THREE.BoxGeometry(0.45, j.h * 0.65 + 0.55, j.len * 0.72), chevMat);
+        const board = new THREE.Mesh(
+          new THREE.BoxGeometry(0.45, j.h * 0.65 + 0.55, j.len * 0.72),
+          chevMat
+        );
         board.position.set(px, py + 0.55, pz);
         board.rotation.y = yaw;
         board.castShadow = true;
         board.receiveShadow = true;
         this.trackGroup.add(board);
 
-        // Glowing launch marker flag post at ramp crest
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 2.5, 8), pylonMat);
         pole.position.set(px, py + 1.25, pz);
         pole.castShadow = true;
@@ -757,14 +729,46 @@ export class StadiumRenderer {
       }
     }
 
-    // Track-edge flexible orange/white apex posts along curves (skips Figure-8 crossing automatically!)
     this._buildTrackDelineators(track);
-
-    // Realistic Stacked Tire-Wall Infield Barriers + Center Sponsor Pylons
     this._buildInfieldTireIslands(track);
-
-    // Truss Start / Finish Gantry with Checkered Line & Race Lights
     this._buildStartFinishGantry(track);
+  }
+
+  _buildTrackDirectionChevrons(track) {
+    const arrowGeo = new THREE.PlaneGeometry(4.4, 4.4);
+    arrowGeo.rotateX(-Math.PI / 2);
+    const arrowMat = new THREE.MeshBasicMaterial({
+      map: this.textures.dirArrowTex,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+
+    const wps = track.waypoints;
+    for (let i = 0; i < wps.length; i++) {
+      const a = wps[i];
+      const b = wps[(i + 1) % wps.length];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const yaw = Math.atan2(dx, dz);
+
+      // Place a painted guide chevron midpoint between each pair of waypoints
+      const mx = a.x + dx * 0.5;
+      const mz = a.z + dz * 0.5;
+      if (getSurfaceType(track, mx, mz) === "water") continue;
+
+      const my = getTerrainHeight(track, mx, mz);
+      const sl = getTerrainSlope(track, mx, mz);
+      const m = new THREE.Mesh(arrowGeo, arrowMat);
+      m.position.set(mx, my + 0.16, mz);
+      m.rotation.order = "YXZ";
+      m.rotation.y = yaw;
+      m.rotation.x = -Math.atan((sl.sx * dx + sl.sz * dz) / len);
+      this.trackGroup.add(m);
+    }
   }
 
   _buildTrackDelineators(track) {
@@ -795,7 +799,6 @@ export class StadiumRenderer {
           if (Math.abs(px) > ARENA_HALF_X - 2.2 || Math.abs(pz) > ARENA_HALF_Z - 2.2) continue;
           if (getTrackDistance(track, px, pz).ratio < 1.04) continue;
 
-          // Keep clear of infield tire islands
           let nearBarrier = false;
           for (const bar of track.barriers) {
             if (Math.hypot(px - bar.x, pz - bar.z) < bar.r + 1.6) {
@@ -835,7 +838,6 @@ export class StadiumRenderer {
       const by = getTerrainHeight(track, b.x, b.z);
       grp.position.set(b.x, by, b.z);
 
-      // Landscaped inner mound
       const mound = new THREE.Mesh(
         new THREE.CylinderGeometry(b.r * 0.72, b.r * 0.92, 1.35, 20),
         innerMoundMat
@@ -845,7 +847,6 @@ export class StadiumRenderer {
       mound.castShadow = true;
       grp.add(mound);
 
-      // Ring of stacked red & white racing barrier tires
       const tireCount = Math.max(10, Math.floor((2 * Math.PI * (b.r - 0.5)) / 1.55));
       const ringR = b.r - 0.65;
       for (let i = 0; i < tireCount; i++) {
@@ -863,13 +864,9 @@ export class StadiumRenderer {
         }
       }
 
-      // Center stadium beacon/sponsor drum
       const drum = new THREE.Mesh(
         new THREE.CylinderGeometry(b.r * 0.34, b.r * 0.34, 2.2, 16),
-        new THREE.MeshStandardMaterial({
-          map: this.textures.sponsorTex,
-          roughness: 0.4,
-        })
+        new THREE.MeshStandardMaterial({ map: this.textures.sponsorTex, roughness: 0.4 })
       );
       drum.position.y = 1.9;
       drum.castShadow = true;
@@ -885,7 +882,6 @@ export class StadiumRenderer {
     const angle = Math.atan2(wp1.x - wp0.x, wp1.z - wp0.z);
     const gy = getTerrainHeight(track, wp0.x, wp0.z);
 
-    // Checkered paint strip on dirt
     const strip = new THREE.Mesh(
       new THREE.PlaneGeometry(wp0.w * 1.92, 3.0),
       new THREE.MeshStandardMaterial({
@@ -901,16 +897,11 @@ export class StadiumRenderer {
     strip.receiveShadow = true;
     this.trackGroup.add(strip);
 
-    // Steel Truss Gantry Arch
     const arch = new THREE.Group();
     arch.position.set(wp0.x, gy, wp0.z);
     arch.rotation.y = angle;
 
-    const steelMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      metalness: 0.65,
-      roughness: 0.3,
-    });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.65, roughness: 0.3 });
     const bannerMat = new THREE.MeshStandardMaterial({
       map: this.textures.sponsorTex,
       roughness: 0.35,
@@ -921,7 +912,6 @@ export class StadiumRenderer {
     const halfSpan = wp0.w * 1.02;
     for (const side of [-1, 1]) {
       const px = side * halfSpan;
-      // Twin truss legs per side
       for (const lz of [-0.45, 0.45]) {
         const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 8.2, 8), steelMat);
         leg.position.set(px, 4.1, lz);
@@ -933,14 +923,12 @@ export class StadiumRenderer {
       arch.add(base);
     }
 
-    // Overhead sponsor box + illuminated start lights
     const header = new THREE.Mesh(new THREE.BoxGeometry(halfSpan * 2 + 1.8, 1.9, 1.1), bannerMat);
     header.position.set(0, 7.6, 0);
     header.castShadow = true;
     arch.add(header);
 
-    const lampColors = [0xef4444, 0xfacc15, 0x22c55e, 0xfacc15, 0xef4444];
-    lampColors.forEach((col, i) => {
+    [0xef4444, 0xfacc15, 0x22c55e, 0xfacc15, 0xef4444].forEach((col, i) => {
       const lamp = new THREE.Mesh(
         new THREE.SphereGeometry(0.26, 8, 8),
         new THREE.MeshBasicMaterial({ color: col })
@@ -953,30 +941,23 @@ export class StadiumRenderer {
   }
 
   /* ==========================================================================
-     MODERN SCULPTED BAJA TROPHY TRUCKS (Beveled Chassis, Roll Cage, Shocks!)
+     SCULPTED BAJA TROPHY TRUCKS + FIXED FORWARD HEADLIGHTS + 3D GUIDE ARROWS
      ========================================================================== */
   _createTrophyBodyGeometry() {
-    // 2D side silhouette (X = rear -2.15 to front +2.18, Y = vertical height)
     const shape = new THREE.Shape();
     shape.moveTo(-2.12, 0.88);
-    // Rear wheel arch cutout
     shape.lineTo(-1.82, 0.88);
     shape.quadraticCurveTo(-1.72, 1.34, -1.25, 1.34);
     shape.quadraticCurveTo(-0.78, 1.34, -0.68, 0.88);
-    // Mid chassis rocker sill
     shape.lineTo(0.68, 0.88);
-    // Front wheel arch cutout
     shape.quadraticCurveTo(0.78, 1.34, 1.25, 1.34);
     shape.quadraticCurveTo(1.72, 1.34, 1.82, 0.88);
-    // Front nose & sloped Baja hood
     shape.lineTo(2.14, 0.96);
     shape.lineTo(2.16, 1.32);
     shape.quadraticCurveTo(1.96, 1.48, 0.92, 1.56);
-    // Raked aerodynamic windshield & cabin roof
     shape.lineTo(0.42, 2.08);
     shape.lineTo(-0.44, 2.08);
     shape.lineTo(-0.68, 1.54);
-    // Rear trophy truck bed side wall
     shape.lineTo(-2.08, 1.48);
     shape.lineTo(-2.12, 0.88);
 
@@ -988,7 +969,6 @@ export class StadiumRenderer {
       bevelSegments: 3,
       curveSegments: 8,
     });
-    // Center width & rotate so +X silhouette becomes +Z forward!
     extrude.translate(0, 0, -0.91);
     extrude.rotateY(-Math.PI / 2);
     extrude.computeVertexNormals();
@@ -1000,30 +980,16 @@ export class StadiumRenderer {
     const spinGroup = new THREE.Group();
     pivot.add(spinGroup);
 
-    const rubberMat = new THREE.MeshStandardMaterial({
-      color: 0x18181b,
-      roughness: 0.88,
-      metalness: 0.05,
-    });
-    const alloyMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      metalness: 0.85,
-      roughness: 0.22,
-    });
-    const beadlockMat = new THREE.MeshStandardMaterial({
-      color: accentColor,
-      metalness: 0.45,
-      roughness: 0.3,
-    });
+    const rubberMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.88, metalness: 0.05 });
+    const alloyMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.85, roughness: 0.22 });
+    const beadlockMat = new THREE.MeshStandardMaterial({ color: accentColor, metalness: 0.45, roughness: 0.3 });
 
-    // Main wide off-road tire carcass
     const tireGeo = new THREE.CylinderGeometry(0.64, 0.64, 0.56, 18);
     tireGeo.rotateZ(Math.PI / 2);
     const tire = new THREE.Mesh(tireGeo, rubberMat);
     tire.castShadow = true;
     spinGroup.add(tire);
 
-    // Sculpted knobby off-road tread lugs around tire circumference
     const lugGeo = new THREE.BoxGeometry(0.58, 0.12, 0.14);
     for (let i = 0; i < 12; i++) {
       const ang = (i / 12) * Math.PI * 2;
@@ -1033,7 +999,6 @@ export class StadiumRenderer {
       spinGroup.add(lug);
     }
 
-    // Deep-dish alloy wheel rim + color-matched Baja beadlock ring
     const rimGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.59, 12);
     rimGeo.rotateZ(Math.PI / 2);
     spinGroup.add(new THREE.Mesh(rimGeo, alloyMat));
@@ -1050,29 +1015,70 @@ export class StadiumRenderer {
     return { pivot, spinGroup };
   }
 
+  _createGuideArrow(colorHex) {
+    // World-aligned 3D floating arrow pointing straight along +Z toward next checkpoint
+    const grp = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+    });
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 1.05), mat);
+    shaft.position.z = -0.35;
+    const tipGeo = new THREE.ConeGeometry(0.62, 1.05, 4);
+    tipGeo.rotateX(Math.PI / 2); // Apex points along +Z
+    const tip = new THREE.Mesh(tipGeo, mat);
+    tip.position.z = 0.65;
+
+    grp.add(shaft, tip);
+    grp.visible = false;
+    this.scene.add(grp);
+    return { grp, mat, baseColor: colorHex };
+  }
+
+  _setupWaypointBeacon() {
+    // Ground-level glowing target beacon shown at nextCheckpoint when a local driver is lost!
+    const grp = new THREE.Group();
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(2.6, 3.6, 28), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.4, 2.8, 12, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.22,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    beam.position.y = 6;
+    grp.add(ring, beam);
+    grp.visible = false;
+    this.scene.add(grp);
+    this.waypointBeacon = { grp, ring, ringMat };
+  }
+
   _setupTrucks() {
     const bodyGeo = this._createTrophyBodyGeometry();
 
-    const darkFrameMat = new THREE.MeshStandardMaterial({
-      color: 0x111827,
-      roughness: 0.65,
-      metalness: 0.35,
-    });
-    const chromeMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      metalness: 0.9,
-      roughness: 0.15,
-    });
-    const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0b1220,
-      roughness: 0.08,
-      metalness: 0.25,
-      clearcoat: 1.0,
-    });
+    const darkFrameMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.65, metalness: 0.35 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.9, roughness: 0.15 });
+    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0b1220, roughness: 0.08, metalness: 0.25, clearcoat: 1.0 });
     const headlightConeMat = new THREE.MeshBasicMaterial({
       color: 0xfef9c3,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.15,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -1083,7 +1089,6 @@ export class StadiumRenderer {
       const bodyGroup = new THREE.Group();
       root.add(bodyGroup);
 
-      // Glossy metallic clearcoat trophy-truck paint
       const paintMat = new THREE.MeshPhysicalMaterial({
         color: def.color,
         roughness: 0.26,
@@ -1098,7 +1103,6 @@ export class StadiumRenderer {
       bodyMesh.receiveShadow = true;
       bodyGroup.add(bodyMesh);
 
-      // Undercarriage chassis frame + front aluminum Baja skid bash-plate
       const skid = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.16, 0.85), chromeMat);
       skid.position.set(0, 0.78, 1.98);
       skid.rotation.x = -0.45;
@@ -1108,10 +1112,8 @@ export class StadiumRenderer {
       frame.position.set(0, 0.78, 0);
       bodyGroup.add(frame);
 
-      // Iconic racing stripes (Ironman red/orange/yellow tri-stripe on slot 3, twin stripes on others)
       if (def.slot === 3) {
-        const triCols = [0xdc2626, 0xf97316, 0xfacc15];
-        triCols.forEach((col, i) => {
+        [0xdc2626, 0xf97316, 0xfacc15].forEach((col, i) => {
           const s = new THREE.Mesh(
             new THREE.BoxGeometry(0.24, 0.05, 1.25),
             new THREE.MeshStandardMaterial({ color: col, roughness: 0.25 })
@@ -1130,7 +1132,6 @@ export class StadiumRenderer {
         }
       }
 
-      // Glossy tinted wrap-around windshield & side cabin windows
       const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.68, 0.1), glassMat);
       windshield.position.set(0, 1.84, 0.72);
       windshield.rotation.x = -0.74;
@@ -1140,32 +1141,30 @@ export class StadiumRenderer {
       sideGlass.position.set(0, 1.84, 0.02);
       bodyGroup.add(sideGlass);
 
-      // Hood intake scoop
       const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.16, 0.65), darkFrameMat);
       scoop.position.set(0, 1.61, 1.38);
       bodyGroup.add(scoop);
 
-      // Dark front mesh grille + twin glowing LED headlights + subtle beam cones
       const grille = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.34, 0.14), darkFrameMat);
       grille.position.set(0, 1.22, 2.22);
       bodyGroup.add(grille);
 
+      // FIXED: Forward-projecting LED Headlight Cones (+Z toward the dirt ahead!)
       const ledMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
       for (const hx of [-0.66, 0.66]) {
         const hl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.18, 0.16), ledMat);
         hl.position.set(hx, 1.25, 2.24);
         bodyGroup.add(hl);
 
-        const coneGeo = new THREE.ConeGeometry(1.25, 6.2, 10, 1, true);
-        coneGeo.translate(0, -3.1, 0);
-        coneGeo.rotateX(Math.PI / 2);
+        const coneGeo = new THREE.ConeGeometry(1.3, 6.2, 10, 1, true);
+        coneGeo.translate(0, -3.1, 0); // Apex at origin (lamp), wide base at y = -6.2
+        coneGeo.rotateX(-Math.PI / 2); // Wide base now extends FORWARD along +Z!
         const cone = new THREE.Mesh(coneGeo, headlightConeMat);
-        cone.position.set(hx, 1.15, 2.35);
-        cone.rotation.x = 0.12;
+        cone.position.set(hx, 1.22, 2.3);
+        cone.rotation.x = 0.16; // Gently angled downward onto the track
         bodyGroup.add(cone);
       }
 
-      // Roof LED Light Bar
       const lightBarHousing = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.14, 0.18), darkFrameMat);
       lightBarHousing.position.set(0, 2.22, 0.34);
       bodyGroup.add(lightBarHousing);
@@ -1173,7 +1172,6 @@ export class StadiumRenderer {
       lightBarGlow.position.set(0, 2.22, 0.42);
       bodyGroup.add(lightBarGlow);
 
-      // Rear Tubular Baja Roll Cage + Angled Full-Size Spare Tire in Bed!
       const cageMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 });
       for (const cx of [-0.74, 0.74]) {
         const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.55, 8), cageMat);
@@ -1186,7 +1184,6 @@ export class StadiumRenderer {
       crossBar.position.set(0, 2.08, -0.58);
       bodyGroup.add(crossBar);
 
-      // Angled Spare Off-Road Tire mounted in rear bed
       const spare = new THREE.Mesh(
         new THREE.CylinderGeometry(0.54, 0.54, 0.42, 14),
         new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.9 })
@@ -1196,7 +1193,6 @@ export class StadiumRenderer {
       spare.castShadow = true;
       bodyGroup.add(spare);
 
-      // Glowing LED Brake / Tail Lights + Twin Chrome Exhaust Tips
       const tailMat = new THREE.MeshBasicMaterial({ color: 0xff2a2a });
       for (const tx of [-0.75, 0.75]) {
         const tl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.12), tailMat);
@@ -1210,7 +1206,6 @@ export class StadiumRenderer {
         bodyGroup.add(pipe);
       }
 
-      // Visible Bright Coilover Shock Springs & Suspension Arms
       const shockMat = new THREE.MeshStandardMaterial({
         color: def.color,
         emissive: def.color,
@@ -1218,28 +1213,24 @@ export class StadiumRenderer {
         metalness: 0.6,
         roughness: 0.3,
       });
-      const wheelSpecs = [
+      const wheels = [];
+      for (const [wx, wy, wz, isFront] of [
         [-1.22, 0.64, 1.25, true],
         [1.22, 0.64, 1.25, true],
         [-1.22, 0.64, -1.25, false],
         [1.22, 0.64, -1.25, false],
-      ];
-
-      const wheels = [];
-      for (const [wx, wy, wz, isFront] of wheelSpecs) {
+      ]) {
         const w = this._createKnobbyWheel(def.color);
         w.pivot.position.set(wx, wy, wz);
         root.add(w.pivot);
         wheels.push({ pivot: w.pivot, spinGroup: w.spinGroup, isFront, baseY: wy });
 
-        // Angled coilover shock connecting chassis to wheel hub
         const shock = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.75, 6), shockMat);
         shock.position.set(wx * 0.76, 1.02, wz);
         shock.rotation.z = wx > 0 ? 0.38 : -0.38;
         bodyGroup.add(shock);
       }
 
-      // Twin Multi-Layered Nitro Afterburner Flames + Dynamic Point Light
       const flameGroup = new THREE.Group();
       const outerFlameMat = new THREE.MeshBasicMaterial({
         color: 0xf97316,
@@ -1274,7 +1265,6 @@ export class StadiumRenderer {
       flameGroup.visible = false;
       bodyGroup.add(flameGroup);
 
-      // Soft Oval Ground Drop Shadow (makes 3D jumps pop!)
       const shadowDisc = new THREE.Mesh(
         new THREE.PlaneGeometry(4.2, 5.4),
         new THREE.MeshBasicMaterial({
@@ -1287,18 +1277,24 @@ export class StadiumRenderer {
       shadowDisc.rotation.x = -Math.PI / 2;
       this.scene.add(shadowDisc);
 
+      const guideArrow = this._createGuideArrow(def.color);
+
       this.scene.add(root);
-      this.truckMeshes.push({ root, bodyGroup, wheels, flameGroup, nitroLight, shadowDisc });
+      this.truckMeshes.push({
+        root,
+        bodyGroup,
+        wheels,
+        flameGroup,
+        nitroLight,
+        shadowDisc,
+        guideArrow,
+      });
     }
   }
 
-  /* ==========================================================================
-     FLOATING TRACK PICKUPS (Glowing NITRO Canisters & Gold CASH Gems)
-     ========================================================================== */
   syncPickups(pickups, track, time) {
     while (this.pickupMeshes.length < pickups.length) {
       const grp = new THREE.Group();
-
       const nitroGroup = new THREE.Group();
       const bottle = new THREE.Mesh(
         new THREE.CylinderGeometry(0.5, 0.5, 1.45, 14),
@@ -1366,9 +1362,6 @@ export class StadiumRenderer {
     }
   }
 
-  /* ==========================================================================
-     SOFT BILLOWING SPRITE PARTICLES + DYNAMIC DIRT TIRE SKID MARKS
-     ========================================================================== */
   _setupParticlePool() {
     for (let i = 0; i < 200; i++) {
       const mat = new THREE.SpriteMaterial({
@@ -1462,7 +1455,6 @@ export class StadiumRenderer {
     const bx = truck.x - fx * 2.05;
     const bz = truck.z - fz * 2.05;
 
-    // Fiery glowing Nitro jet trail
     if (truck.nitroTimer > 0) {
       for (let i = 0; i < 2; i++) {
         this.spawnParticle(
@@ -1481,20 +1473,13 @@ export class StadiumRenderer {
       }
     }
 
-    // Soft billowing dirt dust, mud spray & water splashes + tire skid marks!
     if (truck.grounded && speed > 6.5) {
       const latSpeed = Math.abs(truck.vx * rx + truck.vz * rz);
       const drifting = latSpeed > 4.2 || truck.nitroTimer > 0 || truck.surface === "mud";
 
       if (drifting && Math.random() < 0.45) {
         for (const side of [-1.1, 1.1]) {
-          this._dropSkidMark(
-            bx + rx * side,
-            bz + rz * side,
-            truck.angle,
-            track,
-            truck.surface === "mud"
-          );
+          this._dropSkidMark(bx + rx * side, bz + rz * side, truck.angle, track, truck.surface === "mud");
         }
       }
 
@@ -1550,11 +1535,7 @@ export class StadiumRenderer {
     }
   }
 
-  /* ==========================================================================
-     FRAME UPDATE LOOP
-     ========================================================================== */
-  update(trucks, track, pickups, dt, time, isDemo, focusTruck) {
-    // Subtle animated cheering crowd wave
+  update(trucks, track, pickups, dt, time, isDemo, focusTruck, localSlots = null) {
     if (this.crowdMesh && this.crowdBase.length > 0) {
       const dummy = new THREE.Object3D();
       for (let i = 0; i < this.crowdBase.length; i += 2) {
@@ -1567,13 +1548,14 @@ export class StadiumRenderer {
       this.crowdMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Animate water surface ripple shimmer
     if (this.textures.waterTex) {
       this.textures.waterTex.offset.x = time * 0.04;
       this.textures.waterTex.offset.y = time * 0.025;
     }
 
-    // Update Trucks
+    let lostLocalTruck = null;
+    const localSet = localSlots ? new Set(localSlots) : new Set(focusTruck ? [focusTruck.slot] : []);
+
     for (let i = 0; i < trucks.length; i++) {
       const t = trucks[i];
       const tm = this.truckMeshes[i];
@@ -1587,9 +1569,7 @@ export class StadiumRenderer {
       for (const w of tm.wheels) {
         if (w.isFront) w.pivot.rotation.y = t.steerVisual;
         w.spinGroup.rotation.x = t.wheelSpin;
-        // Subtle wheel droop when airborne!
-        const droop = t.grounded ? 0 : -0.18;
-        w.pivot.position.y = w.baseY + droop;
+        w.pivot.position.y = w.baseY + (t.grounded ? 0 : -0.18);
       }
 
       const boosting = t.nitroTimer > 0;
@@ -1602,7 +1582,6 @@ export class StadiumRenderer {
         tm.nitroLight.intensity = 0;
       }
 
-      // Soft ground drop shadow aligned to truck heading & altitude
       const gy = getTerrainHeight(track, t.x, t.z);
       const alt = Math.max(0, t.y - gy);
       tm.shadowDisc.position.set(t.x, gy + 0.09, t.z);
@@ -1611,13 +1590,48 @@ export class StadiumRenderer {
       tm.shadowDisc.scale.setScalar(sScale);
       tm.shadowDisc.material.opacity = Math.max(0.14, 0.65 - alt * 0.06);
 
+      // Floating 3D Directional Guide Arrow for local human players (and ANY lost driver!)
+      const showGuide = !isDemo && !t.finished && (localSet.has(t.slot) || t.wrongWay);
+      tm.guideArrow.grp.visible = showGuide;
+      if (showGuide) {
+        const wp = track.waypoints[t.nextCheckpoint % track.waypoints.length];
+        const toAngle = Math.atan2(wp.x - t.x, wp.z - t.z);
+        const bob = Math.sin(time * (t.wrongWay ? 11 : 4.5)) * 0.25;
+        tm.guideArrow.grp.position.set(t.x, t.y + 3.45 + bob, t.z);
+        tm.guideArrow.grp.rotation.y = toAngle;
+
+        if (t.wrongWay) {
+          const pulse = 1.35 + Math.sin(time * 14) * 0.22;
+          tm.guideArrow.grp.scale.setScalar(pulse);
+          tm.guideArrow.mat.color.setHex(Math.sin(time * 16) > 0 ? 0xff2222 : 0xfacc15);
+          tm.guideArrow.mat.opacity = 1.0;
+          if (localSet.has(t.slot)) lostLocalTruck = t;
+        } else {
+          tm.guideArrow.grp.scale.setScalar(0.95);
+          tm.guideArrow.mat.color.setHex(tm.guideArrow.baseColor);
+          tm.guideArrow.mat.opacity = 0.78;
+        }
+      }
+
       this.emitTruckFX(t, track);
     }
 
-    // Update pickups
+    // Light up ground waypoint target beacon whenever a local driver is turned around!
+    if (this.waypointBeacon) {
+      if (lostLocalTruck) {
+        const wp = track.waypoints[lostLocalTruck.nextCheckpoint % track.waypoints.length];
+        const wy = getTerrainHeight(track, wp.x, wp.z);
+        this.waypointBeacon.grp.visible = true;
+        this.waypointBeacon.grp.position.set(wp.x, wy + 0.18, wp.z);
+        const s = 1.0 + Math.sin(time * 9) * 0.18;
+        this.waypointBeacon.ring.scale.setScalar(s);
+      } else {
+        this.waypointBeacon.grp.visible = false;
+      }
+    }
+
     this.syncPickups(pickups, track, time);
 
-    // Update soft particles
     for (const p of this.particles) {
       if (p.life <= 0) continue;
       p.life -= dt;
@@ -1634,21 +1648,15 @@ export class StadiumRenderer {
       p.sprite.scale.setScalar(p.baseScale * (1 + (1 - ratio) * p.grow));
     }
 
-    // Camera Rig (Classic Full-Stadium / Broadcast Zoom / Modern 3D Chase Cam)
     this.shake = Math.max(0, this.shake - dt * 2.8);
     const sx = (Math.random() - 0.5) * this.shake * 1.4;
     const sy = (Math.random() - 0.5) * this.shake * 1.4;
 
     if (isDemo) {
       this.demoAngle += dt * 0.14;
-      this.camera.position.set(
-        Math.sin(this.demoAngle) * 76,
-        42,
-        Math.cos(this.demoAngle) * 72
-      );
+      this.camera.position.set(Math.sin(this.demoAngle) * 76, 42, Math.cos(this.demoAngle) * 72);
       this.camera.lookAt(0, 1, 0);
     } else if (this.camMode === 0 || !focusTruck) {
-      // Classic 1989 Arcade Isometric Stadium Full-Track View
       const aspect = window.innerWidth / window.innerHeight;
       const zoomDist = aspect < 1.35 ? 1.26 : 1.0;
       const targetPos = new THREE.Vector3(sx, 82 * zoomDist + sy, 64 * zoomDist);
@@ -1656,7 +1664,6 @@ export class StadiumRenderer {
       this.camLookAt.lerp(new THREE.Vector3(sx * 0.3, -1, 1.5), Math.min(1, dt * 8));
       this.camera.lookAt(this.camLookAt);
     } else if (this.camMode === 1) {
-      // Dynamic Broadcast Overhead Zoom with Velocity Lead
       const desired = new THREE.Vector3(
         focusTruck.x * 0.48 + focusTruck.vx * 0.18 + sx,
         50 + sy,
@@ -1669,7 +1676,6 @@ export class StadiumRenderer {
       );
       this.camera.lookAt(this.camLookAt);
     } else {
-      // Modern 3D Chase Cam right behind your Trophy Truck!
       const fx = Math.sin(focusTruck.angle);
       const fz = Math.cos(focusTruck.angle);
       const boostPull = focusTruck.nitroTimer > 0 ? 2.4 : 0;
