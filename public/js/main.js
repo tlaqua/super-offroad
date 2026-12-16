@@ -33,12 +33,12 @@ class SuperOffRoadGame {
     this.raceElapsed = 0;
     this.countdownVal = 3;
     this.countdownTimer = 0;
-    this.pickupSpawnTimer = 0;
     this.finishOrder = [];
 
-    // Keyboard & touch input state
+    // Keyboard & multi-touch input state
     this.keys = {};
-    this.touchInput = { left: false, right: false, gas: false, nitro: false };
+    this.touchInput = { left: false, right: false, gas: false, brake: false };
+    this.touchEnabled = this._detectTouchDevice();
     this.nitroQueued = [false, false];
 
     this.net = new NetClient({
@@ -63,9 +63,35 @@ class SuperOffRoadGame {
     this._bindInputs();
     this._bindUI();
     this._readRoomFromURL();
+    this._syncTouchVisibility();
 
     this.lastTime = performance.now();
     requestAnimationFrame((t) => this.loop(t));
+  }
+
+  _detectTouchDevice() {
+    // Reliably detects iPads (including iPadOS desktop-UA Safari), iPhones, Android tablets & touch laptops
+    const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+    const isIPad = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+    return coarse || isIPad || "ontouchstart" in window || navigator.maxTouchPoints > 0;
+  }
+
+  _syncTouchVisibility() {
+    const activeRace = this.mode === "racing" || this.mode === "countdown";
+    const show = this.touchEnabled && activeRace;
+    $("touch-controls").classList.toggle("hidden", !show);
+    document.body.classList.toggle("touch-active", show);
+    const btn = $("btn-touch-toggle");
+    if (btn) {
+      btn.classList.toggle("active", this.touchEnabled);
+      btn.textContent = this.touchEnabled ? "📱 TOUCH: ON" : "📱 TOUCH: OFF";
+    }
+    if (!show) {
+      this.touchInput.left = false;
+      this.touchInput.right = false;
+      this.touchInput.gas = false;
+      this.touchInput.brake = false;
+    }
   }
 
   _readRoomFromURL() {
@@ -92,7 +118,6 @@ class SuperOffRoadGame {
         if (document.activeElement?.tagName !== "INPUT") e.preventDefault();
       }
       if (!this.keys[e.code]) {
-        // Trigger Nitro on fresh keypress for that classic arcade button feel!
         if (e.code === "Space" || e.code === "KeyN" || e.code === "ShiftLeft") {
           this.nitroQueued[0] = true;
         }
@@ -108,32 +133,84 @@ class SuperOffRoadGame {
       this.keys[e.code] = false;
     });
 
-    // Touch controls binding
-    const bindTouch = (id, prop, isNitro = false) => {
+    // Multi-touch iPad Slide-to-Steer pad (smoothly tracks left thumb sliding between ◀ and ▶!)
+    const steerPad = $("tc-steer-pad");
+    const btnLeft = $("tc-left");
+    const btnRight = $("tc-right");
+    let steerPointerId = null;
+
+    const updateSteerFromX = (clientX) => {
+      const rect = steerPad.getBoundingClientRect();
+      const mid = rect.left + rect.width * 0.5;
+      const deadZone = rect.width * 0.05;
+      this.touchInput.left = clientX < mid - deadZone;
+      this.touchInput.right = clientX > mid + deadZone;
+      btnLeft.classList.toggle("pressed", this.touchInput.left);
+      btnRight.classList.toggle("pressed", this.touchInput.right);
+    };
+
+    const releaseSteer = () => {
+      steerPointerId = null;
+      this.touchInput.left = false;
+      this.touchInput.right = false;
+      btnLeft.classList.remove("pressed");
+      btnRight.classList.remove("pressed");
+    };
+
+    steerPad.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      this.audio.unlock();
+      steerPointerId = e.pointerId;
+      try { steerPad.setPointerCapture(e.pointerId); } catch {}
+      updateSteerFromX(e.clientX);
+    });
+    steerPad.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== steerPointerId) return;
+      e.preventDefault();
+      updateSteerFromX(e.clientX);
+    });
+    steerPad.addEventListener("pointerup", (e) => {
+      if (e.pointerId === steerPointerId) releaseSteer();
+    });
+    steerPad.addEventListener("pointercancel", (e) => {
+      if (e.pointerId === steerPointerId) releaseSteer();
+    });
+
+    // Independent multi-touch pointer buttons for GAS, REV/BRAKE & NITRO
+    const bindPointerHold = (id, prop) => {
       const el = $(id);
-      const down = (e) => {
+      let activeId = null;
+      el.addEventListener("pointerdown", (e) => {
         e.preventDefault();
         this.audio.unlock();
+        activeId = e.pointerId;
+        try { el.setPointerCapture(e.pointerId); } catch {}
         this.touchInput[prop] = true;
-        if (isNitro) this.nitroQueued[0] = true;
-      };
-      const up = (e) => {
-        e.preventDefault();
+        el.classList.add("pressed");
+      });
+      const release = (e) => {
+        if (e.pointerId !== activeId) return;
+        activeId = null;
         this.touchInput[prop] = false;
+        el.classList.remove("pressed");
       };
-      el.addEventListener("touchstart", down, { passive: false });
-      el.addEventListener("touchend", up, { passive: false });
-      el.addEventListener("mousedown", down);
-      el.addEventListener("mouseup", up);
+      el.addEventListener("pointerup", release);
+      el.addEventListener("pointercancel", release);
     };
-    bindTouch("tc-left", "left");
-    bindTouch("tc-right", "right");
-    bindTouch("tc-gas", "gas");
-    bindTouch("tc-nitro", "nitro", true);
 
-    if ("ontouchstart" in window || navigator.maxTouchPoints > 0) {
-      $("touch-controls").classList.remove("hidden");
-    }
+    bindPointerHold("tc-gas", "gas");
+    bindPointerHold("tc-brake", "brake");
+
+    const nitroBtn = $("tc-nitro");
+    nitroBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      this.audio.unlock();
+      this.nitroQueued[0] = true;
+      nitroBtn.classList.add("pressed");
+    });
+    const endNitroPress = () => nitroBtn.classList.remove("pressed");
+    nitroBtn.addEventListener("pointerup", endNitroPress);
+    nitroBtn.addEventListener("pointercancel", endNitroPress);
   }
 
   _bindUI() {
@@ -158,7 +235,6 @@ class SuperOffRoadGame {
         url.searchParams.set("room", room);
         history.replaceState({}, "", url);
       } catch {
-        // Offline / local fallback if WebSocket unavailable
         $("lobby-status").textContent = "Offline Mode — Solo vs 3 AI Ready!";
         this.net.mySlot = 0;
         this.net.hostSlot = 0;
@@ -210,6 +286,12 @@ class SuperOffRoadGame {
       }
     });
 
+    $("btn-touch-toggle").addEventListener("click", () => {
+      this.touchEnabled = !this.touchEnabled;
+      this._syncTouchVisibility();
+      this.showToast(this.touchEnabled ? "📱 TOUCH CONTROLS ENABLED" : "⌨️ TOUCH CONTROLS HIDDEN");
+    });
+
     $("btn-mute").addEventListener("click", () => {
       this.audio.setMuted(!this.audio.muted);
       $("btn-mute").textContent = this.audio.muted ? "🔇 MUTED" : "🔊 SFX";
@@ -224,8 +306,10 @@ class SuperOffRoadGame {
       this.mode = "demo";
       this.audio.updateEngine(0, false, false, false);
       $("hud").classList.add("hidden");
+      $("wrong-way-banner").classList.add("hidden");
       $("shop-overlay").classList.add("hidden");
       $("lobby-overlay").classList.remove("hidden");
+      this._syncTouchVisibility();
     });
   }
 
@@ -241,7 +325,6 @@ class SuperOffRoadGame {
       ? `You are HOST (Slot ${this.net.mySlot + 1} ${TRUCK_DEFS[this.net.mySlot]?.label || ""})`
       : `Connected as Slot ${this.net.mySlot + 1} (${TRUCK_DEFS[this.net.mySlot]?.label || "SPECTATOR"})`;
 
-    // Live mid-race human/AI slot handoff!
     if (this.mode === "racing" || this.mode === "countdown") {
       const bySlot = new Map(msg.players.map((p) => [p.slot, p]));
       for (const t of this.trucks) {
@@ -309,6 +392,7 @@ class SuperOffRoadGame {
 
     $("lobby-overlay").classList.add("hidden");
     $("shop-overlay").classList.add("hidden");
+    $("wrong-way-banner").classList.add("hidden");
     $("hud").classList.remove("hidden");
     $("hud-track-name").textContent = `${this.trackIndex + 1}. ${this.track.name}`;
     $("hud-room-tag").textContent = this.local2P
@@ -317,17 +401,16 @@ class SuperOffRoadGame {
       ? `ROOM ${this.net.room}`
       : "SOLO + 3 AI";
 
+    this._syncTouchVisibility();
     this._showCountdown("3");
     this.audio.playBeep(false);
     this._renderScoreboard();
   }
 
   _spawnTrackPickups() {
-    // Spawn spinning NITRO canisters & CASH bags right on the track like the 1989 arcade
     const wps = this.track.waypoints;
     this.pickups = [];
-    const count = 4;
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < 4; i++) {
       const wp = wps[(i * 3 + 2) % wps.length];
       this.pickups.push({
         x: wp.x + (Math.random() - 0.5) * 4.5,
@@ -356,18 +439,40 @@ class SuperOffRoadGame {
     this._toastTimer = setTimeout(() => el.classList.add("hidden"), 2200);
   }
 
+  _getLocalSlots() {
+    if (this.local2P) return [0, 1];
+    return this.net.mySlot >= 0 ? [this.net.mySlot] : [];
+  }
+
+  _updateWrongWayBanner() {
+    const banner = $("wrong-way-banner");
+    const lost = this._getLocalSlots()
+      .map((s) => this.trucks[s])
+      .filter((t) => t && t.wrongWay && !t.finished);
+
+    if (lost.length > 0 && this.mode === "racing") {
+      const labels = lost.map((t) => TRUCK_DEFS[t.slot].label).join(" & ");
+      banner.textContent =
+        lost.length === 1 && !this.local2P
+          ? "⚠️ WRONG WAY! FOLLOW YOUR ARROW!"
+          : `⚠️ ${labels}: WRONG WAY! FOLLOW YOUR ARROW!`;
+      banner.style.borderColor = TRUCK_DEFS[lost[0].slot].css;
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+
   _getHumanInput(playerIdx) {
-    // Player 0: WASD (+ Arrows when not in 2P local) + Space/LeftShift + Gamepad + Touch
     if (playerIdx === 0) {
       const useArrows = !this.local2P;
       let gas = !!(this.keys["KeyW"] || (useArrows && this.keys["ArrowUp"]) || this.touchInput.gas);
-      let brake = !!(this.keys["KeyS"] || (useArrows && this.keys["ArrowDown"]));
+      let brake = !!(this.keys["KeyS"] || (useArrows && this.keys["ArrowDown"]) || this.touchInput.brake);
       let left = !!(this.keys["KeyA"] || (useArrows && this.keys["ArrowLeft"]) || this.touchInput.left);
       let right = !!(this.keys["KeyD"] || (useArrows && this.keys["ArrowRight"]) || this.touchInput.right);
       let nitro = this.nitroQueued[0];
       this.nitroQueued[0] = false;
 
-      // Optional Gamepad 0 support
       const gp = navigator.getGamepads ? navigator.getGamepads()[0] : null;
       if (gp) {
         if (gp.axes[0] < -0.25) left = true;
@@ -384,7 +489,6 @@ class SuperOffRoadGame {
       return { gas, brake, left, right, nitro };
     }
 
-    // Player 1 (Local 2P Split-Keyboard): Arrows + RightShift/Enter
     const nitro = this.nitroQueued[1];
     this.nitroQueued[1] = false;
     return {
@@ -455,7 +559,6 @@ class SuperOffRoadGame {
       }
 
       for (const t of this.trucks) {
-        // Only local-simulated trucks claim pickups
         const isLocalSim = this.local2P
           ? true
           : t.slot === this.net.mySlot || (t.isAI && this.net.isHost);
@@ -484,21 +587,17 @@ class SuperOffRoadGame {
 
   _checkRaceEnd() {
     if (this.mode !== "racing") return;
-    // End heat once all human players finish (or when 3 trucks finish)
     const humansDone = this.trucks.filter((t) => !t.isAI).every((t) => t.finished);
     if (humansDone || this.finishOrder.length >= 3) {
-      // Rank remaining trucks by progress
       const remaining = this.trucks
         .filter((t) => !this.finishOrder.includes(t.slot))
         .sort((a, b) => b.progressScore - a.progressScore);
       for (const r of remaining) this.finishOrder.push(r.slot);
 
-      // Award classic prize money + auto-upgrade AI trucks between heats
       this.finishOrder.forEach((slot, rank) => {
         const t = this.trucks[slot];
         t.cash += PRIZE_MONEY[rank] || 500;
         if (t.isAI) {
-          // AI buys a random upgrade so competition stays spicy across tracks
           const keys = ["tires", "shocks", "topSpeed", "accel"];
           const k = keys[Math.floor(Math.random() * keys.length)];
           if (t.upgrades[k] < 4) t.upgrades[k] += 1;
@@ -514,6 +613,8 @@ class SuperOffRoadGame {
       });
 
       this.mode = "shop";
+      $("wrong-way-banner").classList.add("hidden");
+      this._syncTouchVisibility();
       this.audio.updateEngine(0, false, false, false);
       this.audio.playFinish();
       this._openSpeedShop();
@@ -619,6 +720,7 @@ class SuperOffRoadGame {
     const dt = Math.min(0.05, (now - this.lastTime) / 1000);
     this.lastTime = now;
     const timeSec = now * 0.001;
+    const localSlots = this._getLocalSlots();
 
     if (this.mode === "demo") {
       for (const t of this.trucks) {
@@ -626,7 +728,7 @@ class SuperOffRoadGame {
         stepTruckPhysics(t, aiIn, this.track, dt);
       }
       resolveTruckCollisions(this.trucks);
-      this.renderer.update(this.trucks, this.track, this.pickups, dt, timeSec, true, null);
+      this.renderer.update(this.trucks, this.track, this.pickups, dt, timeSec, true, null, []);
     } else if (this.mode === "countdown") {
       this.countdownTimer -= dt;
       if (this.countdownTimer <= 0) {
@@ -642,7 +744,16 @@ class SuperOffRoadGame {
           setTimeout(() => $("countdown-banner").classList.add("hidden"), 700);
         }
       }
-      this.renderer.update(this.trucks, this.track, this.pickups, dt, timeSec, false, this.trucks[Math.max(0, this.net.mySlot)]);
+      this.renderer.update(
+        this.trucks,
+        this.track,
+        this.pickups,
+        dt,
+        timeSec,
+        false,
+        this.trucks[Math.max(0, this.net.mySlot)],
+        localSlots
+      );
     } else if (this.mode === "racing") {
       this.raceElapsed += dt;
 
@@ -667,9 +778,13 @@ class SuperOffRoadGame {
           if (truck.slot === this.net.mySlot) this.audio.playBump(0.5);
         },
         onLap: (truck) => {
-          if (truck.slot === this.net.mySlot) {
+          if (truck.slot === this.net.mySlot || (this.local2P && truck.slot < 2)) {
             this.audio.playBeep(true);
-            this.showToast(truck.lap === this.track.laps ? "⚡ FINAL LAP! HIT THE NITRO!" : `LAP ${truck.lap} / ${this.track.laps}`);
+            this.showToast(
+              truck.lap === this.track.laps
+                ? `⚡ ${TRUCK_DEFS[truck.slot].label}: FINAL LAP! HIT NITRO!`
+                : `${TRUCK_DEFS[truck.slot].label}: LAP ${truck.lap} / ${this.track.laps}`
+            );
           }
         },
         onFinish: (truck) => {
@@ -683,12 +798,12 @@ class SuperOffRoadGame {
         },
       };
 
-      // Step physics for local humans + host-simulated AI
       for (const t of this.trucks) {
         if (this.local2P) {
-          const inp = t.slot < 2 && !t.finished
-            ? this._getHumanInput(t.slot)
-            : computeAIInput(t, this.track, this.pickups, dt);
+          const inp =
+            t.slot < 2 && !t.finished
+              ? this._getHumanInput(t.slot)
+              : computeAIInput(t, this.track, this.pickups, dt);
           stepTruckPhysics(t, inp, this.track, dt, callbacks);
         } else {
           const isMyTruck = t.slot === this.net.mySlot;
@@ -699,7 +814,6 @@ class SuperOffRoadGame {
             const aiIn = computeAIInput(t, this.track, this.pickups, dt);
             stepTruckPhysics(t, aiIn, this.track, dt, callbacks);
           } else {
-            // Dead-reckoning step between 15Hz remote snapshots for smooth 60fps motion
             t.x += t.vx * dt;
             t.z += t.vz * dt;
             t.wheelSpin += Math.hypot(t.vx, t.vz) * dt * 1.5;
@@ -716,22 +830,21 @@ class SuperOffRoadGame {
       this._stepPickups(dt);
       this.net.maybeSync(now, this.trucks, this.pickups);
 
-      // Update V8 engine audio from primary local truck
       const me = this.trucks[Math.max(0, this.net.mySlot)];
       if (me) {
         const spdRatio = Math.min(1, Math.hypot(me.vx, me.vz) / 32);
         this.audio.updateEngine(spdRatio, me.nitroTimer > 0, !me.grounded, true);
       }
 
-      // Refresh HUD at ~10Hz
       if (!this._lastHud || now - this._lastHud > 100) {
         this._lastHud = now;
         this._renderScoreboard();
+        this._updateWrongWayBanner();
       }
 
-      this.renderer.update(this.trucks, this.track, this.pickups, dt, timeSec, false, me);
+      this.renderer.update(this.trucks, this.track, this.pickups, dt, timeSec, false, me, localSlots);
     } else if (this.mode === "shop") {
-      this.renderer.update(this.trucks, this.track, this.pickups, dt, timeSec, true, null);
+      this.renderer.update(this.trucks, this.track, this.pickups, dt, timeSec, true, null, []);
     }
 
     requestAnimationFrame((t) => this.loop(t));
