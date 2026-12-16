@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SUPER OFF ROAD 3D // 1989 Arcade Reborn</title>
+  <link rel="stylesheet" href="/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- TOP ARCADE HUD -->
+  <div id="hud" class="hidden">
+    <div id="hud-top">
+      <div class="track-badge">
+        <span id="hud-track-name">FANDANGO BOWL</span>
+        <span id="hud-room-tag">SOLO</span>
+      </div>
+      <div class="hud-actions">
+        <button id="btn-mute" title="Toggle Sound">🔊 SFX</button>
+        <button id="btn-cam" title="Toggle Camera Angle">🎥 CAM</button>
+        <button id="btn-lobby-return" title="Exit to Menu">🏁 MENU</button>
+      </div>
+    </div>
+
+    <div id="scoreboard">
+      <!-- 4 player cards injected by JS -->
+    </div>
+
+    <div id="countdown-banner" class="hidden"></div>
+    <div id="toast-banner" class="hidden"></div>
+  </div>
+
+  <!-- TITLE / LOBBY OVERLAY -->
+  <div id="lobby-overlay" class="overlay">
+    <div class="arcade-panel">
+      <div class="logo-wrap">
+        <div class="logo-sub">1989 STADIUM DIRT RACING REBORN</div>
+        <h1 class="logo-main">SUPER <span>OFF ROAD</span> 3D</h1>
+      </div>
+
+      <div id="lobby-setup">
+        <div class="input-row">
+          <div class="field">
+            <label for="input-name">DRIVER CALLSIGN</label>
+            <input id="input-name" type="text" maxlength="14" value="ACE-89" />
+          </div>
+          <div class="field">
+            <label for="input-room">ARENA ROOM CODE</label>
+            <div class="room-input-group">
+              <input id="input-room" type="text" maxlength="16" value="ARENA-1" />
+              <button id="btn-rand-room" class="btn-small" title="Generate Room Code">🎲</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="mode-buttons">
+          <button id="btn-join-online" class="btn-primary">🌐 JOIN ONLINE ARENA (UP TO 4P + AI)</button>
+          <button id="btn-local-2p" class="btn-secondary">👥 2P LOCAL SPLIT-KEYBOARD (+ 2 AI)</button>
+        </div>
+
+        <div class="controls-legend">
+          <div><b>P1 CONTROLS:</b> <code>W/A/S/D</code> or <code>ARROWS</code> • <span class="nitro-pill">SPACE = NITRO!</span></div>
+          <div><b>P2 LOCAL:</b> <code>ARROWS</code> • <span class="nitro-pill">RIGHT SHIFT / ENTER = NITRO!</span></div>
+          <div class="hint">Gamepad supported! Empty grid slots are automatically filled by AI (including Ironman Silver).</div>
+        </div>
+      </div>
+
+      <!-- CONNECTED ROOM ROSTER -->
+      <div id="lobby-room" class="hidden">
+        <div class="room-header">
+          <div>ROOM: <strong id="room-display-code">ARENA-1</strong></div>
+          <button id="btn-copy-link" class="btn-small">🔗 COPY INVITE LINK</button>
+        </div>
+
+        <div id="roster-slots" class="roster-grid"></div>
+
+        <div class="track-picker">
+          <label for="select-track">STARTING STADIUM:</label>
+          <select id="select-track">
+            <option value="0">1. FANDANGO BOWL (Classic Oval + Jumps)</option>
+            <option value="1">2. IRONMAN CANYON (Hairpins &amp; Mud Bogs)</option>
+            <option value="2">3. THUNDER FIGURE-8 (High-Chaos Crossing)</option>
+          </select>
+        </div>
+
+        <div class="room-actions">
+          <button id="btn-start-race" class="btn-primary">🔥 START RACE (AI FILLS EMPTY SLOTS)</button>
+          <button id="btn-leave-room" class="btn-secondary">LEAVE ROOM</button>
+        </div>
+        <div id="lobby-status" class="status-line">Connected to Cloudflare Edge Arena</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- INTERMISSION / SPEED SHOP OVERLAY -->
+  <div id="shop-overlay" class="overlay hidden">
+    <div class="arcade-panel shop-panel">
+      <h2 class="shop-title">🏁 CHECKERED FLAG &amp; SPEED SHOP 🏁</h2>
+      <div id="race-results" class="results-list"></div>
+
+      <div class="shop-wallet">
+        YOUR CASH: <span id="shop-cash">$0</span> &nbsp;|&nbsp; NITROS: <span id="shop-nitros">5</span>
+      </div>
+
+      <div id="shop-grid" class="shop-grid"></div>
+
+      <div class="shop-footer">
+        <button id="btn-next-race" class="btn-primary">NEXT STADIUM RACE ▶</button>
+        <div id="shop-wait-msg" class="status-line hidden">Waiting for Host to start next heat...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOUCH CONTROLS FOR MOBILE/TABLETS -->
+  <div id="touch-controls" class="hidden">
+    <div class="touch-left">
+      <button id="tc-left" class="tc-btn">◀</button>
+      <button id="tc-right" class="tc-btn">▶</button>
+    </div>
+    <div class="touch-right">
+      <button id="tc-nitro" class="tc-btn tc-nitro">🔥 NITRO</button>
+      <button id="tc-gas" class="tc-btn tc-gas">GAS</button>
+    </div>
+  </div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
