@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>SUPER OFF ROAD 3D // 1989 Arcade Reborn</title>
   <link rel="stylesheet" href="/style.css" />
   <script type="importmap">
@@ -24,16 +24,16 @@
         <span id="hud-room-tag">SOLO</span>
       </div>
       <div class="hud-actions">
+        <button id="btn-touch-toggle" title="Toggle iPad / Touch Controls">📱 TOUCH</button>
         <button id="btn-mute" title="Toggle Sound">🔊 SFX</button>
         <button id="btn-cam" title="Toggle Camera Angle">🎥 CAM</button>
         <button id="btn-lobby-return" title="Exit to Menu">🏁 MENU</button>
       </div>
     </div>
 
-    <div id="scoreboard">
-      <!-- 4 player cards injected by JS -->
-    </div>
+    <div id="scoreboard"></div>
 
+    <div id="wrong-way-banner" class="hidden">⚠️ WRONG WAY! FOLLOW YOUR ARROW!</div>
     <div id="countdown-banner" class="hidden"></div>
     <div id="toast-banner" class="hidden"></div>
   </div>
@@ -69,7 +69,7 @@
         <div class="controls-legend">
           <div><b>P1 CONTROLS:</b> <code>W/A/S/D</code> or <code>ARROWS</code> • <span class="nitro-pill">SPACE = NITRO!</span></div>
           <div><b>P2 LOCAL:</b> <code>ARROWS</code> • <span class="nitro-pill">RIGHT SHIFT / ENTER = NITRO!</span></div>
-          <div class="hint">Gamepad supported! Empty grid slots are automatically filled by AI (including Ironman Silver).</div>
+          <div class="hint">iPad Touch Controls &amp; Gamepads supported! Follow the track chevrons &amp; your overhead arrow.</div>
         </div>
       </div>
 
@@ -119,15 +119,18 @@
     </div>
   </div>
 
-  <!-- TOUCH CONTROLS FOR MOBILE/TABLETS -->
+  <!-- IPAD / TABLET MULTI-TOUCH CONTROLS (Only shown while racing) -->
   <div id="touch-controls" class="hidden">
-    <div class="touch-left">
-      <button id="tc-left" class="tc-btn">◀</button>
-      <button id="tc-right" class="tc-btn">▶</button>
+    <div id="tc-steer-pad" class="touch-left">
+      <button id="tc-left" class="tc-btn tc-steer" type="button" aria-label="Steer Left">◀</button>
+      <button id="tc-right" class="tc-btn tc-steer" type="button" aria-label="Steer Right">▶</button>
     </div>
     <div class="touch-right">
-      <button id="tc-nitro" class="tc-btn tc-nitro">🔥 NITRO</button>
-      <button id="tc-gas" class="tc-btn tc-gas">GAS</button>
+      <button id="tc-nitro" class="tc-btn tc-nitro" type="button" aria-label="Fire Nitro">🔥 NITRO</button>
+      <div class="touch-pedals">
+        <button id="tc-brake" class="tc-btn tc-brake" type="button" aria-label="Brake or Reverse">REV</button>
+        <button id="tc-gas" class="tc-btn tc-gas" type="button" aria-label="Gas">GAS</button>
+      </div>
     </div>
   </div>
 
